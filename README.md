@@ -75,6 +75,6 @@ go test ./...
 
 ## Despliegue con GitHub Actions
 
-`.github/workflows/go.yaml` ejecuta las pruebas y compila un binario Linux `amd64` en pushes y pull requests a `main`. Solo un push a `main` lo despliega, copiando `sicoes` a `/opt/sicoes-telegram-bot` (se puede cambiar con la variable de repositorio `SICOES_DEPLOY_DIR`). No borra archivos remotos, no copia `.env`, no reinicia procesos ni aplica recursos de Kubernetes.
+`.github/workflows/deploy.yaml` compila el binario Linux `amd64` en pushes a `main`, construye y publica la imagen `sicoes-bot` y actualiza los recursos de Kubernetes existentes.
 
-Configura los secretos del repositorio `SERVER`, `USER`, `KEY` y `SSH_KNOWN_HOSTS`. Este último debe contener la clave SSH del servidor verificada por otro canal; el workflow exige validación estricta del host.
+Configura los secretos del repositorio `SERVER`, `USER` y `KEY`.
