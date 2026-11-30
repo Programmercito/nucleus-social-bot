@@ -30,10 +30,21 @@ func (sender *fakeSender) SendMessage(_ context.Context, _ int64, text string, _
 	return nil
 }
 
-func TestMatchesIgnoresCaseAndAccents(t *testing.T) {
-	notice := map[string]any{"descripcion": "Servicio para Ingeniero Agrónomo"}
-	if !Matches(notice, []database.Career{{ID: "1", Name: "ingeniero agronomo"}}, nil) {
-		t.Fatal("expected career match regardless of case and accents")
+func TestCareerMatchUsesCareerIDs(t *testing.T) {
+	notice := map[string]any{"career_id": float64(16), "career_ids": []any{float64(1), float64(16), float64(42)}}
+	if !Matches(notice, []database.Career{{ID: "16", Name: "Farmacia"}}, nil) {
+		t.Fatal("expected the matching career ID to match")
+	}
+}
+
+func TestCareerNameInDescriptionDoesNotReplaceIDMatch(t *testing.T) {
+	notice := map[string]any{
+		"title":       "Compra de insumos",
+		"description": "Farmacia",
+		"career_ids":  []any{float64(1)},
+	}
+	if Matches(notice, []database.Career{{ID: "16", Name: "Farmacia"}}, nil) {
+		t.Fatal("career filter should match the API career ID, not a name substring")
 	}
 }
 
@@ -90,7 +101,7 @@ func TestSendMatchesEvaluatesOnlyNewNotices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent != 1 || len(sender.texts) != 1 || sender.texts[0] != "📢 architect — new\nCódigo: new-match" {
+	if sent != 1 || len(sender.texts) != 1 || sender.texts[0] != "📢 architect — new\nConvocatoria: https://sicoes.example/new-match/share" {
 		t.Fatalf("sent=%d, texts=%q; want only the new matching notice", sent, sender.texts)
 	}
 	pending, err := db.PendingOpportunities(ctx)
@@ -137,9 +148,9 @@ func TestFailedDeliveryRemainsPendingForRetry(t *testing.T) {
 	}
 }
 
-func TestFormatNoticeResolvesRelativeLink(t *testing.T) {
-	message := FormatNotice(map[string]any{"title": "Aviso", "url": "/edictos/123"}, "https://sicoes.example")
-	if message != "📢 Aviso\nEnlace: https://sicoes.example/edictos/123" {
+func TestFormatNoticeBuildsAdsShareURLFromID(t *testing.T) {
+	message := FormatNotice(map[string]any{"id": float64(41870), "title": "Aviso"}, "https://adcitos.com/api/ads")
+	if message != "📢 Aviso\nConvocatoria: https://adcitos.com/api/ads/41870/share" {
 		t.Fatalf("FormatNotice() = %q", message)
 	}
 }

@@ -1,7 +1,6 @@
 .env
 /data/
-/sicoes-bot.exe
-/sicoes-daily.exe
+/sicoes.exe
 *.db
 *.sqlite
 *.sqlite3

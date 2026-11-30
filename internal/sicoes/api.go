@@ -100,7 +100,7 @@ func (api *API) Opportunities(ctx context.Context) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, err := unwrapList(payload, "data", "items", "sicoes", "opportunities", "convocatorias", "results")
+	items, err := unwrapList(payload, "data", "items", "sicoes", "opportunities", "convocatorias", "ads", "results")
 	if err != nil {
 		return nil, err
 	}

@@ -24,14 +24,14 @@ type Sender interface {
 }
 
 type Service struct {
-	db            *database.Database
-	source        OpportunitiesSource
-	sender        Sender
-	noticeBaseURL string
+	db           *database.Database
+	source       OpportunitiesSource
+	sender       Sender
+	shareURLBase string
 }
 
-func New(db *database.Database, source OpportunitiesSource, sender Sender, noticeBaseURL string) *Service {
-	return &Service{db: db, source: source, sender: sender, noticeBaseURL: noticeBaseURL}
+func New(db *database.Database, source OpportunitiesSource, sender Sender, shareURLBase string) *Service {
+	return &Service{db: db, source: source, sender: sender, shareURLBase: shareURLBase}
 }
 
 func (service *Service) CacheCareersIfNeeded(ctx context.Context, fetch func(context.Context) ([]database.Career, error)) error {
@@ -60,27 +60,33 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	newCandidates := make([]database.Opportunity, 0, len(notices))
+	activeIDs := make([]string, 0, len(notices))
 	for _, notice := range notices {
 		payload, err := json.Marshal(notice)
 		if err != nil {
 			return 0, fmt.Errorf("encode SICOES notice: %w", err)
 		}
-		newCandidates = append(newCandidates, database.Opportunity{ID: NoticeID(notice), Payload: string(payload)})
+		id := NoticeID(notice)
+		activeIDs = append(activeIDs, id)
+		newCandidates = append(newCandidates, database.Opportunity{ID: id, Payload: string(payload)})
 	}
 	baselineCreated, err := service.db.ObserveOpportunities(ctx, newCandidates)
 	if err != nil {
 		return 0, err
 	}
 	if baselineCreated {
-		log.Printf("initialized SICOES baseline with %d active notices; no initial notifications sent", len(newCandidates))
-		return 0, nil
+		log.Printf("initialized SICOES baseline with %d active notices", len(newCandidates))
 	}
 	pending, err := service.db.PendingOpportunities(ctx)
 	if err != nil {
 		return 0, err
 	}
 	if len(pending) == 0 {
-		log.Printf("SICOES scan: %d active notices, 0 new notices", len(notices))
+		removed, err := service.db.CleanupInvisible(ctx, activeIDs)
+		if err != nil {
+			return 0, err
+		}
+		log.Printf("SICOES scan: %d active notices, 0 pending notices, removed %d invisible records", len(notices), removed)
 		return 0, nil
 	}
 
@@ -89,8 +95,9 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	type userFilters struct {
-		chatID int64
-		terms  []string
+		chatID    int64
+		careerIDs []string
+		terms     []string
 	}
 	users := make([]userFilters, 0, len(chatIDs))
 	for _, chatID := range chatIDs {
@@ -102,19 +109,18 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		terms := make([]string, 0, len(careers)+len(keywords))
+		careerIDs := make([]string, 0, len(careers))
 		for _, career := range careers {
-			if term := Normalize(career.Name); term != "" {
-				terms = append(terms, term)
-			}
+			careerIDs = append(careerIDs, career.ID)
 		}
+		terms := make([]string, 0, len(keywords))
 		for _, keyword := range keywords {
 			if term := Normalize(keyword); term != "" {
 				terms = append(terms, term)
 			}
 		}
-		if len(terms) > 0 {
-			users = append(users, userFilters{chatID: chatID, terms: terms})
+		if len(careerIDs) > 0 || len(terms) > 0 {
+			users = append(users, userFilters{chatID: chatID, careerIDs: careerIDs, terms: terms})
 		}
 	}
 
@@ -124,10 +130,10 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 		if err := json.Unmarshal([]byte(item.Payload), &notice); err != nil {
 			return sentCount, fmt.Errorf("decode pending SICOES notice %s: %w", item.ID, err)
 		}
-		content := Normalize(item.Payload)
+		content := Normalize(noticeSearchContent(notice))
 		deliveryFailed := false
 		for _, user := range users {
-			if !matchesNormalizedContent(content, user.terms) {
+			if !matchesNoticeFilters(notice, content, user.careerIDs, user.terms) {
 				continue
 			}
 			alreadySent, err := service.db.HasSent(ctx, user.chatID, item.ID)
@@ -137,7 +143,7 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 			if alreadySent {
 				continue
 			}
-			if err := service.sender.SendMessage(ctx, user.chatID, FormatNotice(notice, service.noticeBaseURL), nil); err != nil {
+			if err := service.sender.SendMessage(ctx, user.chatID, FormatNotice(notice, service.shareURLBase), nil); err != nil {
 				log.Printf("send SICOES notice %s to chat %d: %v", item.ID, user.chatID, err)
 				deliveryFailed = true
 				if ctx.Err() != nil {
@@ -154,56 +160,90 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 			if err := service.db.CompleteOpportunity(ctx, item.ID); err != nil {
 				return sentCount, err
 			}
+		} else if err := service.db.MarkOpportunityRetry(ctx, item.ID); err != nil {
+			return sentCount, err
 		}
 	}
-	log.Printf("SICOES scan: %d active notices, %d new/pending notices, %d delivered", len(notices), len(pending), sentCount)
+	removed, err := service.db.CleanupInvisible(ctx, activeIDs)
+	if err != nil {
+		return sentCount, err
+	}
+	log.Printf("SICOES scan: %d active notices, %d new/pending notices, %d delivered, %d invisible records removed", len(notices), len(pending), sentCount, removed)
 	return sentCount, nil
 }
 
-// InitializeOpportunityBaseline records the current active set once, at bot
-// startup. Future scans can then distinguish new notices from existing ones.
-func (service *Service) InitializeOpportunityBaseline(ctx context.Context) error {
-	initialized, err := service.db.OpportunityBaselineInitialized(ctx)
-	if err != nil || initialized {
-		return err
-	}
-	notices, err := service.source.Opportunities(ctx)
-	if err != nil {
-		return err
-	}
-	items := make([]database.Opportunity, 0, len(notices))
-	for _, notice := range notices {
-		payload, err := json.Marshal(notice)
-		if err != nil {
-			return fmt.Errorf("encode SICOES notice: %w", err)
-		}
-		items = append(items, database.Opportunity{ID: NoticeID(notice), Payload: string(payload)})
-	}
-	created, err := service.db.ObserveOpportunities(ctx, items)
-	if err != nil {
-		return err
-	}
-	if created {
-		log.Printf("initialized SICOES baseline with %d active notices", len(items))
-	}
-	return nil
-}
-
 func Matches(notice map[string]any, careers []database.Career, keywords []string) bool {
-	encoded, _ := json.Marshal(notice)
-	content := Normalize(string(encoded))
-	terms := make([]string, 0, len(careers)+len(keywords))
+	careerIDs := make([]string, 0, len(careers))
 	for _, career := range careers {
-		if term := Normalize(career.Name); term != "" {
-			terms = append(terms, term)
-		}
+		careerIDs = append(careerIDs, career.ID)
 	}
+	terms := make([]string, 0, len(keywords))
 	for _, keyword := range keywords {
 		if term := Normalize(keyword); term != "" {
 			terms = append(terms, term)
 		}
 	}
-	return matchesNormalizedContent(content, terms)
+	content := Normalize(noticeSearchContent(notice))
+	return matchesNoticeFilters(notice, content, careerIDs, terms)
+}
+
+func matchesNoticeFilters(notice map[string]any, normalizedContent string, careerIDs, keywordTerms []string) bool {
+	if len(careerIDs) > 0 {
+		wanted := make(map[string]struct{}, len(careerIDs))
+		for _, id := range careerIDs {
+			wanted[id] = struct{}{}
+		}
+		for _, id := range noticeCareerIDs(notice) {
+			if _, ok := wanted[id]; ok {
+				return true
+			}
+		}
+	}
+	return matchesNormalizedContent(normalizedContent, keywordTerms)
+}
+
+func noticeCareerIDs(notice map[string]any) []string {
+	var ids []string
+	appendID := func(value any) {
+		if value == nil {
+			return
+		}
+		id := strings.TrimSpace(fmt.Sprint(value))
+		if id != "" && id != "<nil>" {
+			ids = append(ids, id)
+		}
+	}
+	appendID(notice["career_id"])
+	switch values := notice["career_ids"].(type) {
+	case []any:
+		for _, value := range values {
+			appendID(value)
+		}
+	case []string:
+		for _, value := range values {
+			appendID(value)
+		}
+	}
+	if careers, ok := notice["careers"].([]any); ok {
+		for _, value := range careers {
+			if career, ok := value.(map[string]any); ok {
+				appendID(career["id"])
+			}
+		}
+	}
+	return ids
+}
+
+func noticeSearchContent(notice map[string]any) string {
+	parts := []string{
+		firstValue(notice, "title", "titulo"),
+		firstValue(notice, "description", "descripcion", "objeto"),
+		firstValue(notice, "entity", "entidad", "institution", "institucion"),
+	}
+	if category, ok := notice["category"].(map[string]any); ok {
+		parts = append(parts, firstValue(category, "name", "nombre"))
+	}
+	return strings.Join(parts, " ")
 }
 
 func matchesNormalizedContent(content string, normalizedTerms []string) bool {
@@ -235,41 +275,30 @@ func NoticeID(notice map[string]any) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func FormatNotice(notice map[string]any, baseURL string) string {
-	title := firstValue(notice, "title", "titulo", "nombre", "objeto", "descripcion", "description")
+func FormatNotice(notice map[string]any, shareURLBase string) string {
+	title := firstValue(notice, "title", "titulo", "nombre", "objeto")
 	if title == "" {
 		title = "Convocatoria SICOES"
 	}
 	lines := []string{"📢 " + title}
-	if value := firstValue(notice, "codigo", "code", "numero", "id"); value != "" {
-		lines = append(lines, "Código: "+value)
+	if description := firstValue(notice, "description", "descripcion"); description != "" {
+		lines = append(lines, description)
 	}
-	if value := firstValue(notice, "entidad", "institution", "institucion", "convocante"); value != "" {
-		lines = append(lines, "Entidad: "+value)
-	}
-	if value := firstValue(notice, "fecha_limite", "fechaLimite", "deadline", "fecha_cierre"); value != "" {
-		lines = append(lines, "Fecha límite: "+value)
-	}
-	if value := firstValue(notice,
-		"url", "link", "enlace", "url_convocatoria", "urlConvocatoria",
-		"link_convocatoria", "enlace_convocatoria", "enlaceConvocatoria", "url_detalle", "urlDetalle",
-		"url_edictos", "urlEdictos", "link_edicto", "enlace_edictos", "urlAviso",
-	); value != "" {
-		lines = append(lines, "Enlace: "+resolveLink(value, baseURL))
+	if link := noticeShareURL(notice, shareURLBase); link != "" {
+		lines = append(lines, "Convocatoria: "+link)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func resolveLink(raw, baseURL string) string {
-	link, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || link.IsAbs() || baseURL == "" {
-		return raw
+func noticeShareURL(notice map[string]any, shareURLBase string) string {
+	if explicit := firstValue(notice, "share_url", "shareUrl", "url_share"); explicit != "" {
+		return explicit
 	}
-	base, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil {
-		return raw
+	id := firstValue(notice, "id")
+	if id == "" || shareURLBase == "" {
+		return ""
 	}
-	return base.ResolveReference(link).String()
+	return strings.TrimRight(shareURLBase, "/") + "/" + url.PathEscape(id) + "/share"
 }
 
 func firstValue(object map[string]any, keys ...string) string {

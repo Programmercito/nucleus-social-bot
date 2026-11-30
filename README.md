@@ -1,6 +1,6 @@
 # SICOES Telegram bot (Go)
 
-Bot de Telegram que permite guardar por chat hasta 4 carreras, hasta 4 palabras/frases, o ambos filtros. Cada día a las 00:00 consulta `/api/sicoes`, detecta convocatorias nuevas mediante SQLite y calcula coincidencias solo para esas nuevas (más envíos pendientes de reintento). La primera carga crea una línea base de las convocatorias activas existentes y no las envía en masa.
+Bot en Go con dos modos en un solo ejecutable: `bot` atiende Telegram y `process` hace una comparación/envío de una sola ejecución. Kubernetes programa `process` a medianoche. SQLite guarda cada convocatoria por ID con estado `processed=0/1`; solo se calculan filtros para filas nuevas o pendientes.
 
 ## Requisitos y configuración
 
@@ -18,26 +18,28 @@ Edita `.env` con el token y la URL real. No subas ese archivo al repositorio.
 
 ```powershell
 go mod tidy
-go run ./cmd/bot
+go run ./cmd bot
 ```
 
-En otra terminal inicia el proceso que espera a medianoche:
+Kubernetes ejecuta este modo como un CronJob diario a las 00:00:
 
 ```powershell
-go run ./cmd/daily
+go run ./cmd process
 ```
 
-Ambos procesos deben permanecer ejecutándose. `cmd/bot` atiende Telegram; `cmd/daily` consulta SICOES y envía coincidencias a las 00:00 según `TIMEZONE`.
+Para compilar una sola vez y reutilizar el ejecutable:
+
+```powershell
+go build -o sicoes.exe ./cmd
+.\sicoes.exe bot
+.\sicoes.exe process
+```
 
 En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
 
-Para probar una revisión inmediata sin dejar el worker activo:
+`process` es de una sola ejecución; Kubernetes decide la hora. La primera ejecución registra lo que ya existe como línea base con `processed=1`. En ejecuciones siguientes, IDs nuevos se insertan con `processed=0`; después de evaluar todos los chats, pasan a `1`. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
 
-```powershell
-go run ./cmd/daily -once
-```
-
-No lances más de una instancia de `cmd/daily`, para evitar chequeos duplicados. El bot y el worker sí deben estar activos en paralelo.
+Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `timeZone: "America/La_Paz"`, `concurrencyPolicy: Forbid` y ejecuta `/app/sicoes process`. Kubernetes se encarga de la hora; la app no necesita `TIMEZONE`. El bot y el CronJob deben montar la misma base SQLite persistente en `DATABASE_PATH`.
 
 ## Variables `.env`
 
@@ -45,22 +47,21 @@ No lances más de una instancia de `cmd/daily`, para evitar chequeos duplicados.
 - `SICOES_API_BASE_URL`: base URL sin la ruta del endpoint.
 - `SICOES_CAREERS_ENDPOINT`: por defecto `/api/careers`.
 - `SICOES_OPPORTUNITIES_ENDPOINT`: por defecto `/api/sicoes`.
-- `SICOES_NOTICE_BASE_URL`: base opcional del portal público de convocatorias, para completar enlaces relativos; por defecto usa `SICOES_API_BASE_URL`.
+- `SICOES_SHARE_URL_BASE`: prefijo del enlace de compartir; por defecto `https://adcitos.com/api/ads`. El bot agrega `/{id}/share`.
 - `DATABASE_PATH`: por defecto `data/sicoes_bot.sqlite3`.
-- `TIMEZONE`: por defecto `America/La_Paz`.
 - `HTTP_TIMEOUT_SECONDS`: opcional, por defecto `30`; controla el timeout de las llamadas HTTP a SICOES.
 
 ## Contrato de la API
 
 Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`).
 
-Las convocatorias aceptan una lista directa o bajo `data`, `items`, `sicoes`, `opportunities`, `convocatorias` o `results`. La búsqueda ignora mayúsculas y tildes y revisa el objeto completo, pero solo para IDs aún no procesados. Se usa `id`, `uuid`, `codigo`, `code`, `numero` o `nro` como identidad; si faltan, se calcula un SHA-256 del JSON (si el contenido cambia, ese fallback lo considerará otra convocatoria, por eso es preferible que la API entregue un ID estable). La primera consulta guarda el conjunto actual como línea base. Las nuevas se guardan como pendientes, se evalúan contra los filtros y quedan procesadas al completar los envíos; los fallos se reintentan en la siguiente ejecución.
+El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni tildes dentro de `title`, `description` y el nombre de categoría. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
 
-El mensaje reconoce campos comunes para título, código, entidad, fecha límite y enlace (`url`, `link`, `enlace`, `url_convocatoria`, etc.). Si el enlace es relativo, se resuelve contra `SICOES_NOTICE_BASE_URL`. Si la API requiere autenticación o usa otros nombres, adapta `internal/sicoes/api.go` y `internal/notifier/service.go` a la respuesta real.
+El mensaje incluye el título y la descripción. El enlace se construye como `SICOES_SHARE_URL_BASE/{id}/share`; por ejemplo, para el ID `41870`: `https://adcitos.com/api/ads/41870/share`.
 
-SQLite guarda el ID de chat, filtros, caché de carreras, huellas/payloads de convocatorias activas, estado de procesamiento y notificaciones entregadas por chat. No elimina las filas antiguas: su índice primario evita volver a evaluar IDs ya conocidos. Para recargar carreras o iniciar de cero elimina `data/sicoes_bot.sqlite3`; esto también borra usuarios y preferencias. Ejecuta una sola instancia del worker diario.
+SQLite guarda el ID de chat, filtros, caché de carreras, payloads de convocatorias, estado de procesamiento y notificaciones entregadas por chat. Las convocatorias que dejan de estar visibles se limpian junto con su historial de envío. Para recargar carreras o iniciar de cero elimina `data/sicoes_bot.sqlite3`; esto también borra usuarios y preferencias.
 
-La identidad preferida es el ID/código estable que entrega SICOES. Si no hay ninguno, el sistema usa un SHA-256 del JSON; por eso, si cambia cualquier dato de una convocatoria sin ID estable, podría detectarse como nueva.
+La identidad es el `id` de SICOES. Si falta, se usa un SHA-256 del JSON como respaldo.
 
 ## Pruebas
 

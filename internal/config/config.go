@@ -12,11 +12,10 @@ import (
 type Settings struct {
 	TelegramToken     string
 	SicoesBaseURL     string
-	NoticeBaseURL     string
+	ShareURLBase      string
 	CareersPath       string
 	OpportunitiesPath string
 	DatabasePath      string
-	Timezone          string
 	HTTPTimeoutSec    int
 }
 
@@ -30,10 +29,9 @@ func Load() (Settings, error) {
 		CareersPath:       envOr("SICOES_CAREERS_ENDPOINT", "/api/careers"),
 		OpportunitiesPath: envOr("SICOES_OPPORTUNITIES_ENDPOINT", "/api/sicoes"),
 		DatabasePath:      envOr("DATABASE_PATH", "data/sicoes_bot.sqlite3"),
-		Timezone:          envOr("TIMEZONE", "America/La_Paz"),
 		HTTPTimeoutSec:    30,
 	}
-	settings.NoticeBaseURL = envOr("SICOES_NOTICE_BASE_URL", settings.SicoesBaseURL)
+	settings.ShareURLBase = envOr("SICOES_SHARE_URL_BASE", "https://adcitos.com/api/ads")
 	if value := strings.TrimSpace(os.Getenv("HTTP_TIMEOUT_SECONDS")); value != "" {
 		timeout, err := strconv.Atoi(value)
 		if err != nil || timeout < 1 {

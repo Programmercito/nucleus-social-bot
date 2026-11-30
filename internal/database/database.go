@@ -54,7 +54,7 @@ func (db *Database) initialize(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, processed INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, processed INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE INDEX IF NOT EXISTS idx_opportunities_pending ON opportunities(first_seen_at, notice_id) WHERE processed = 0`,
 		`CREATE TABLE IF NOT EXISTS selected_careers (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, career_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(chat_id, career_id))`,
 		`CREATE TABLE IF NOT EXISTS keywords (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, keyword TEXT NOT NULL, PRIMARY KEY(chat_id, keyword))`,
@@ -65,11 +65,48 @@ func (db *Database) initialize(ctx context.Context) error {
 			return fmt.Errorf("initialize sqlite schema: %w", err)
 		}
 	}
+	if err := db.ensureOpportunityRetryColumn(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
-// ObserveOpportunities inserts unseen records. On the first snapshot it seeds a
-// baseline as already processed so thousands of existing notices aren't sent.
+func (db *Database) ensureOpportunityRetryColumn(ctx context.Context) error {
+	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(opportunities)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "retry_count" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := db.conn.ExecContext(ctx, `ALTER TABLE opportunities ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("add retry counter to opportunities: %w", err)
+	}
+	return nil
+}
+
+// ObserveOpportunities inserts unseen records as pending. The first snapshot
+// establishes a processed baseline so existing notices aren't sent in bulk.
 func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Opportunity) (baselineCreated bool, err error) {
 	tx, err := db.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -83,11 +120,7 @@ func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Op
 	if err != nil && !baselineCreated {
 		return false, err
 	}
-	processed := 0
-	if baselineCreated {
-		processed = 1
-	}
-	insert, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO opportunities(notice_id, payload, processed) VALUES (?, ?, ?)`)
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO opportunities(notice_id, payload, processed, retry_count) VALUES (?, ?, ?, 0) ON CONFLICT(notice_id) DO UPDATE SET payload = excluded.payload WHERE opportunities.processed = 0`)
 	if err != nil {
 		return false, err
 	}
@@ -95,6 +128,10 @@ func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Op
 	for _, opportunity := range opportunities {
 		if opportunity.ID == "" || opportunity.Payload == "" {
 			continue
+		}
+		processed := 0
+		if baselineCreated {
+			processed = 1
 		}
 		if _, err := insert.ExecContext(ctx, opportunity.ID, opportunity.Payload, processed); err != nil {
 			return false, err
@@ -111,15 +148,6 @@ func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Op
 		return false, err
 	}
 	return baselineCreated, nil
-}
-
-func (db *Database) OpportunityBaselineInitialized(ctx context.Context) (bool, error) {
-	var marker string
-	err := db.conn.QueryRowContext(ctx, `SELECT value FROM app_state WHERE key = 'opportunities_initialized'`).Scan(&marker)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func (db *Database) PendingOpportunities(ctx context.Context) ([]Opportunity, error) {
@@ -142,6 +170,60 @@ func (db *Database) PendingOpportunities(ctx context.Context) ([]Opportunity, er
 func (db *Database) CompleteOpportunity(ctx context.Context, id string) error {
 	_, err := db.conn.ExecContext(ctx, `UPDATE opportunities SET processed = 1 WHERE notice_id = ?`, id)
 	return err
+}
+
+func (db *Database) MarkOpportunityRetry(ctx context.Context, id string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE opportunities SET retry_count = retry_count + 1 WHERE notice_id = ? AND processed = 0`, id)
+	return err
+}
+
+// CleanupInvisible drops completed notices no longer returned by SICOES and
+// abandons invisible notices after repeated delivery failures.
+func (db *Database) CleanupInvisible(ctx context.Context, visibleIDs []string) (int64, error) {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS visible_opportunity_ids (notice_id TEXT PRIMARY KEY)`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM visible_opportunity_ids`); err != nil {
+		return 0, err
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO visible_opportunity_ids(notice_id) VALUES (?)`)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range visibleIDs {
+		if _, err := insert.ExecContext(ctx, id); err != nil {
+			insert.Close()
+			return 0, err
+		}
+	}
+	if err := insert.Close(); err != nil {
+		return 0, err
+	}
+	const maxInvisibleRetries = 7
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM opportunities
+		WHERE notice_id NOT IN (SELECT notice_id FROM visible_opportunity_ids)
+		  AND (processed = 1 OR retry_count >= ?)
+	`, maxInvisibleRetries)
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sent_notifications WHERE notice_id NOT IN (SELECT notice_id FROM opportunities)`); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
 
 func (db *Database) EnsureUser(ctx context.Context, chatID int64) error {
