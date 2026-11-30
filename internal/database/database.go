@@ -1,0 +1,308 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+type Career struct {
+	ID   string
+	Name string
+}
+
+type Opportunity struct {
+	ID      string
+	Payload string
+}
+
+type Database struct {
+	conn *sql.DB
+}
+
+func Open(path string) (*Database, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create database directory: %w", err)
+	}
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// A single connection keeps SQLite PRAGMA behavior predictable for this small app.
+	conn.SetMaxOpenConns(1)
+	db := &Database{conn: conn}
+	if _, err := conn.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("enable sqlite foreign keys: %w", err)
+	}
+	if err := db.initialize(context.Background()); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (db *Database) Close() error { return db.conn.Close() }
+
+func (db *Database) initialize(ctx context.Context) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, processed INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS idx_opportunities_pending ON opportunities(first_seen_at, notice_id) WHERE processed = 0`,
+		`CREATE TABLE IF NOT EXISTS selected_careers (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, career_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(chat_id, career_id))`,
+		`CREATE TABLE IF NOT EXISTS keywords (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, keyword TEXT NOT NULL, PRIMARY KEY(chat_id, keyword))`,
+		`CREATE TABLE IF NOT EXISTS sent_notifications (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, notice_id TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chat_id, notice_id))`,
+	}
+	for _, statement := range statements {
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("initialize sqlite schema: %w", err)
+		}
+	}
+	return nil
+}
+
+// ObserveOpportunities inserts unseen records. On the first snapshot it seeds a
+// baseline as already processed so thousands of existing notices aren't sent.
+func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Opportunity) (baselineCreated bool, err error) {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var marker string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM app_state WHERE key = 'opportunities_initialized'`).Scan(&marker)
+	baselineCreated = errors.Is(err, sql.ErrNoRows)
+	if err != nil && !baselineCreated {
+		return false, err
+	}
+	processed := 0
+	if baselineCreated {
+		processed = 1
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO opportunities(notice_id, payload, processed) VALUES (?, ?, ?)`)
+	if err != nil {
+		return false, err
+	}
+	defer insert.Close()
+	for _, opportunity := range opportunities {
+		if opportunity.ID == "" || opportunity.Payload == "" {
+			continue
+		}
+		if _, err := insert.ExecContext(ctx, opportunity.ID, opportunity.Payload, processed); err != nil {
+			return false, err
+		}
+	}
+	if baselineCreated {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO app_state(key, value) VALUES ('opportunities_initialized', CURRENT_TIMESTAMP)`,
+		); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return baselineCreated, nil
+}
+
+func (db *Database) OpportunityBaselineInitialized(ctx context.Context) (bool, error) {
+	var marker string
+	err := db.conn.QueryRowContext(ctx, `SELECT value FROM app_state WHERE key = 'opportunities_initialized'`).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (db *Database) PendingOpportunities(ctx context.Context) ([]Opportunity, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT notice_id, payload FROM opportunities WHERE processed = 0 ORDER BY first_seen_at, notice_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pending []Opportunity
+	for rows.Next() {
+		var opportunity Opportunity
+		if err := rows.Scan(&opportunity.ID, &opportunity.Payload); err != nil {
+			return nil, err
+		}
+		pending = append(pending, opportunity)
+	}
+	return pending, rows.Err()
+}
+
+func (db *Database) CompleteOpportunity(ctx context.Context, id string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE opportunities SET processed = 1 WHERE notice_id = ?`, id)
+	return err
+}
+
+func (db *Database) EnsureUser(ctx context.Context, chatID int64) error {
+	_, err := db.conn.ExecContext(ctx, `INSERT OR IGNORE INTO users(chat_id) VALUES (?)`, chatID)
+	return err
+}
+
+func (db *Database) CareersCached(ctx context.Context) (bool, error) {
+	var exists int
+	err := db.conn.QueryRowContext(ctx, `SELECT 1 FROM app_state WHERE key = 'careers_loaded'`).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (db *Database) Careers(ctx context.Context) ([]Career, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT career_id, name FROM careers ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var careers []Career
+	for rows.Next() {
+		var career Career
+		if err := rows.Scan(&career.ID, &career.Name); err != nil {
+			return nil, err
+		}
+		careers = append(careers, career)
+	}
+	return careers, rows.Err()
+}
+
+func (db *Database) SaveCareers(ctx context.Context, careers []Career) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM careers`); err != nil {
+		return err
+	}
+	for _, career := range careers {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO careers(career_id, name) VALUES (?, ?)`, career.ID, career.Name); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO app_state(key, value) VALUES ('careers_loaded', CURRENT_TIMESTAMP)`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *Database) SelectedCareers(ctx context.Context, chatID int64) ([]Career, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT career_id, name FROM selected_careers WHERE chat_id = ? ORDER BY name COLLATE NOCASE`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var careers []Career
+	for rows.Next() {
+		var career Career
+		if err := rows.Scan(&career.ID, &career.Name); err != nil {
+			return nil, err
+		}
+		careers = append(careers, career)
+	}
+	return careers, rows.Err()
+}
+
+func (db *Database) ToggleCareer(ctx context.Context, chatID int64, career Career) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM selected_careers WHERE chat_id = ? AND career_id = ?`, chatID, career.ID).Scan(&exists)
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM selected_careers WHERE chat_id = ? AND career_id = ?`, chatID, career.ID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM selected_careers WHERE chat_id = ?`, chatID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= 4 {
+		return fmt.Errorf("puedes seleccionar como máximo 4 carreras")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO selected_careers(chat_id, career_id, name) VALUES (?, ?, ?)`, chatID, career.ID, career.Name); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *Database) SaveKeywords(ctx context.Context, chatID int64, words []string) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM keywords WHERE chat_id = ?`, chatID); err != nil {
+		return err
+	}
+	for _, word := range words {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO keywords(chat_id, keyword) VALUES (?, ?)`, chatID, word); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *Database) Keywords(ctx context.Context, chatID int64) ([]string, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT keyword FROM keywords WHERE chat_id = ? ORDER BY keyword COLLATE NOCASE`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var words []string
+	for rows.Next() {
+		var word string
+		if err := rows.Scan(&word); err != nil {
+			return nil, err
+		}
+		words = append(words, word)
+	}
+	return words, rows.Err()
+}
+
+func (db *Database) UserIDs(ctx context.Context) ([]int64, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT chat_id FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (db *Database) HasSent(ctx context.Context, chatID int64, noticeID string) (bool, error) {
+	var exists int
+	err := db.conn.QueryRowContext(ctx, `SELECT 1 FROM sent_notifications WHERE chat_id = ? AND notice_id = ?`, chatID, noticeID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (db *Database) MarkSent(ctx context.Context, chatID int64, noticeID string) error {
+	_, err := db.conn.ExecContext(ctx, `INSERT OR IGNORE INTO sent_notifications(chat_id, notice_id) VALUES (?, ?)`, chatID, noticeID)
+	return err
+}

@@ -1,50 +1,69 @@
-# Bot de convocatorias SICOES para Telegram
+# SICOES Telegram bot (Go)
 
-Bot en Python que permite a cada chat guardar hasta 4 carreras, hasta 4 palabras/frases, o ambas cosas. Cada día a medianoche (zona horaria configurable) consulta las convocatorias activas, combina coincidencias y envía solo las nuevas. Las preferencias, carreras descargadas y notificaciones enviadas quedan en SQLite.
+Bot de Telegram que permite guardar por chat hasta 4 carreras, hasta 4 palabras/frases, o ambos filtros. Cada día a las 00:00 consulta `/api/sicoes`, detecta convocatorias nuevas mediante SQLite y calcula coincidencias solo para esas nuevas (más envíos pendientes de reintento). La primera carga crea una línea base de las convocatorias activas existentes y no las envía en masa.
 
-## Requisitos
+## Requisitos y configuración
 
-- Python 3.11 o superior.
-- Token de Telegram creado con [@BotFather](https://t.me/BotFather).
-- URL base de la API que exponga `/api/careers` y `/api/sicoes`.
-
-## Instalación
+- Go 1.23 o superior.
+- Token de Telegram creado con @BotFather.
+- URL base de la API SICOES.
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Completa `.env` con el token y la URL real de la API. No compartas ni subas `.env`.
+Edita `.env` con el token y la URL real. No subas ese archivo al repositorio.
 
-## Ejecución
-
-Inicia el bot con:
+## Ejecutar
 
 ```powershell
-python -m sicoes_bot.bot
+go mod tidy
+go run ./cmd/bot
 ```
 
-Al primer inicio descarga las carreras una vez y las guarda en SQLite. Después reutiliza la copia local aunque se reinicie el bot. En Telegram, envía `/start`, selecciona hasta cuatro carreras y/o escribe hasta cuatro palabras separadas por comas.
-
-El bot programa una consulta diaria a las 00:00 de `TIMEZONE` (por defecto `America/La_Paz`). También se puede ejecutar el proceso de revisión de forma independiente:
+En otra terminal inicia el proceso que espera a medianoche:
 
 ```powershell
-python -m sicoes_bot.daily
+go run ./cmd/daily
 ```
 
-Ese comando revisa y envía una vez; se puede programar con Windows Task Scheduler o cron. No ejecutes a la vez ambas modalidades si quieres evitar trabajo duplicado; SQLite evita reenviar convocatorias ya notificadas.
+Ambos procesos deben permanecer ejecutándose. `cmd/bot` atiende Telegram; `cmd/daily` consulta SICOES y envía coincidencias a las 00:00 según `TIMEZONE`.
 
-## Formato esperado de la API
+En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
 
-La respuesta de carreras puede ser una lista de nombres o una lista de objetos con campos como `id` y `name` (también se reconocen `nombre`, `carrera`, `codigo` y `code`). Se aceptan listas directas o listas bajo `data`, `items`, `careers` o `results`.
+Para probar una revisión inmediata sin dejar el worker activo:
 
-La respuesta de `/api/sicoes` debe ser una lista de objetos convocatoria, directa o bajo `data`, `items`, `sicoes`, `opportunities`, `convocatorias` o `results`. El bot busca coincidencias en el contenido completo de cada objeto. Para el mensaje, reconoce campos habituales para título, código, entidad, fecha límite y enlace (`url`, `link`, `enlace`, entre otros).
+```powershell
+go run ./cmd/daily -once
+```
 
-Si la API requiere autenticación, parámetros o usa otros nombres/formatos, hay que extender `sicoes_bot/api.py` y `sicoes_bot/service.py` con el contrato real. Las búsquedas ignoran mayúsculas y tildes. La misma convocatoria que coincida por carrera y palabra se envía una sola vez; cada chat recibe una convocatoria solo la primera vez que coincide.
+No lances más de una instancia de `cmd/daily`, para evitar chequeos duplicados. El bot y el worker sí deben estar activos en paralelo.
 
-## Base de datos
+## Variables `.env`
 
-SQLite se crea automáticamente en `DATABASE_PATH`. Incluye chats, filtros, caché de carreras y el historial de convocatorias notificadas. Para volver a descargar carreras, se puede borrar la fila `careers_loaded` de `app_state` en SQLite y reiniciar.
+- `TELEGRAM_BOT_TOKEN`: token del bot.
+- `SICOES_API_BASE_URL`: base URL sin la ruta del endpoint.
+- `SICOES_CAREERS_ENDPOINT`: por defecto `/api/careers`.
+- `SICOES_OPPORTUNITIES_ENDPOINT`: por defecto `/api/sicoes`.
+- `SICOES_NOTICE_BASE_URL`: base opcional del portal público de convocatorias, para completar enlaces relativos; por defecto usa `SICOES_API_BASE_URL`.
+- `DATABASE_PATH`: por defecto `data/sicoes_bot.sqlite3`.
+- `TIMEZONE`: por defecto `America/La_Paz`.
+- `HTTP_TIMEOUT_SECONDS`: opcional, por defecto `30`; controla el timeout de las llamadas HTTP a SICOES.
+
+## Contrato de la API
+
+Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`).
+
+Las convocatorias aceptan una lista directa o bajo `data`, `items`, `sicoes`, `opportunities`, `convocatorias` o `results`. La búsqueda ignora mayúsculas y tildes y revisa el objeto completo, pero solo para IDs aún no procesados. Se usa `id`, `uuid`, `codigo`, `code`, `numero` o `nro` como identidad; si faltan, se calcula un SHA-256 del JSON (si el contenido cambia, ese fallback lo considerará otra convocatoria, por eso es preferible que la API entregue un ID estable). La primera consulta guarda el conjunto actual como línea base. Las nuevas se guardan como pendientes, se evalúan contra los filtros y quedan procesadas al completar los envíos; los fallos se reintentan en la siguiente ejecución.
+
+El mensaje reconoce campos comunes para título, código, entidad, fecha límite y enlace (`url`, `link`, `enlace`, `url_convocatoria`, etc.). Si el enlace es relativo, se resuelve contra `SICOES_NOTICE_BASE_URL`. Si la API requiere autenticación o usa otros nombres, adapta `internal/sicoes/api.go` y `internal/notifier/service.go` a la respuesta real.
+
+SQLite guarda el ID de chat, filtros, caché de carreras, huellas/payloads de convocatorias activas, estado de procesamiento y notificaciones entregadas por chat. No elimina las filas antiguas: su índice primario evita volver a evaluar IDs ya conocidos. Para recargar carreras o iniciar de cero elimina `data/sicoes_bot.sqlite3`; esto también borra usuarios y preferencias. Ejecuta una sola instancia del worker diario.
+
+La identidad preferida es el ID/código estable que entrega SICOES. Si no hay ninguno, el sistema usa un SHA-256 del JSON; por eso, si cambia cualquier dato de una convocatoria sin ID estable, podría detectarse como nueva.
+
+## Pruebas
+
+```powershell
+go test ./...
+```

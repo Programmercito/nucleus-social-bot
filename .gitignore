@@ -1,6 +1,7 @@
 .env
-.venv/
-__pycache__/
-*.py[cod]
-data/
-.pytest_cache/
+/data/
+/sicoes-bot.exe
+/sicoes-daily.exe
+*.db
+*.sqlite
+*.sqlite3
