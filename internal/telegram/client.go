@@ -132,7 +132,18 @@ func (client *Client) Updates(ctx context.Context, offset int) ([]Update, error)
 }
 
 func (client *Client) SendMessage(ctx context.Context, chatID int64, text string, keyboard any) error {
+	return client.sendMessage(ctx, chatID, text, keyboard, false)
+}
+
+func (client *Client) SendSilentMessage(ctx context.Context, chatID int64, text string, keyboard any) error {
+	return client.sendMessage(ctx, chatID, text, keyboard, true)
+}
+
+func (client *Client) sendMessage(ctx context.Context, chatID int64, text string, keyboard any, silent bool) error {
 	payload := map[string]any{"chat_id": chatID, "text": text}
+	if silent {
+		payload["disable_notification"] = true
+	}
 	if keyboard != nil {
 		payload["reply_markup"] = keyboard
 	}

@@ -74,7 +74,7 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 		if err := bot.db.StopUser(ctx, chatID); err != nil {
 			return err
 		}
-		return bot.client.SendMessage(ctx, chatID,
+		return bot.client.SendSilentMessage(ctx, chatID,
 			"🧹 ¡Hecho! Borré tus filtros y dejé tus avisos en pausa. Gracias por haberme dejado ayudarte 💛\n\nCuando quieras empezar de nuevo, aquí estaré: envía /start o /config y armamos nuevos filtros juntos. 🌱", nil)
 	}
 	if command == "/start" || command == "/config" {
@@ -90,13 +90,13 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 			if err := bot.db.SetNotificationsEnabled(ctx, chatID, true); err != nil {
 				return err
 			}
-			return bot.client.SendMessage(ctx, chatID,
+			return bot.client.SendSilentMessage(ctx, chatID,
 				"🔔 ¡Avisos activados nuevamente! Ya puedes configurar o revisar tus filtros desde el menú.\n\n¿Qué te gustaría hacer? 👇", mainMenu())
 		}
 		if command == "/config" {
-			return bot.client.SendMessage(ctx, chatID, "🎯 Configura tus alertas o revisa tus filtros desde este menú. 👇", mainMenu())
+			return bot.client.SendSilentMessage(ctx, chatID, "🎯 Configura tus alertas o revisa tus filtros desde este menú. 👇", mainMenu())
 		}
-		return bot.client.SendMessage(ctx, chatID,
+		return bot.client.SendSilentMessage(ctx, chatID,
 			"👋 ¡Bienvenido/a a tu asistente de convocatorias!\n\n"+
 				"Te ayudo a encontrar oportunidades publicadas en ADCitos.com y te aviso cuando haya convocatorias SICOES que coincidan con tus intereses. 🎯\n\n"+
 				"Para empezar, elige tus carreras, agrega palabras clave o combina ambos filtros. Puedes guardar hasta 4 carreras y 4 palabras o frases.\n\n"+
@@ -104,26 +104,30 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 	}
 	if command == "/cancel" {
 		bot.awaitingWords[chatID] = false
-		return bot.client.SendMessage(ctx, chatID, "👌 Listo, cancelé la configuración. Puedes continuar desde el menú.", mainMenu())
+		return bot.client.SendSilentMessage(ctx, chatID, "👌 Listo, cancelé la configuración. Puedes continuar desde el menú.", mainMenu())
+	}
+	if command == "/about" {
+		return bot.client.SendSilentMessage(ctx, chatID,
+			"💛 Desarrollado con cariño por ADCitos.com\n🌐 https://adcitos.com\n\n¡Saludos y besos! 😘", nil)
 	}
 	if strings.HasPrefix(command, "/") {
-		return bot.client.SendMessage(ctx, chatID,
+		return bot.client.SendSilentMessage(ctx, chatID,
 			"🤔 No reconozco ese comando.\n\nPara configurar tus alertas, envía /start o /config.", nil)
 	}
 	if !bot.awaitingWords[chatID] {
-		return bot.client.SendMessage(ctx, chatID,
+		return bot.client.SendSilentMessage(ctx, chatID,
 			"🤔 No entendí tu mensaje.\n\nPara configurar tus alertas de convocatorias, envía /start.", nil)
 	}
 	words := parseWords(text)
 	if len(words) == 0 {
-		return bot.client.SendMessage(ctx, chatID, "✍️ Escribe una o más palabras o frases separadas por comas.\n\nPor ejemplo: obras, ingeniero civil", nil)
+		return bot.client.SendSilentMessage(ctx, chatID, "✍️ Escribe una o más palabras o frases separadas por comas.\n\nPor ejemplo: obras, ingeniero civil", nil)
 	}
 	if len(words) > 4 {
-		return bot.client.SendMessage(ctx, chatID, "⚠️ Puedes guardar hasta 4 palabras o frases. Inténtalo de nuevo con menos términos.", nil)
+		return bot.client.SendSilentMessage(ctx, chatID, "⚠️ Puedes guardar hasta 4 palabras o frases. Inténtalo de nuevo con menos términos.", nil)
 	}
 	for _, word := range words {
 		if !database.KeywordHasMinimumLength(word) {
-			return bot.client.SendMessage(ctx, chatID,
+			return bot.client.SendSilentMessage(ctx, chatID,
 				"⚠️ Cada palabra o frase debe tener al menos 4 letras (sin contar espacios). No se aceptan vocales ni sílabas sueltas.\n\nPor ejemplo: obras, ingeniero civil", nil)
 		}
 	}
@@ -131,7 +135,11 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 		return err
 	}
 	bot.awaitingWords[chatID] = false
-	return bot.client.SendMessage(ctx, chatID, "✅ ¡Palabras guardadas! Te avisaré cuando encuentre convocatorias relacionadas.", mainMenu())
+	text, err := readyMessage(ctx, bot.db, chatID)
+	if err != nil {
+		return err
+	}
+	return bot.client.SendSilentMessage(ctx, chatID, text, mainMenu())
 }
 
 func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) error {
@@ -189,7 +197,11 @@ func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) err
 			"🔕 Desactivé tus avisos y el filtrado de convocatorias.\n\nTus filtros quedaron guardados. Puedes volver cuando quieras con /start o /config. 👋", nil)
 	case data == "menu:home":
 		bot.awaitingWords[chatID] = false
-		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID, "🎯 ¿Qué filtros quieres configurar?", mainMenu())
+		var text string
+		text, renderErr = readyMessage(ctx, bot.db, chatID)
+		if renderErr == nil {
+			renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID, text, mainMenu())
+		}
 	case data == "career:noop":
 	default:
 		answer = "Opción desconocida"
@@ -199,6 +211,21 @@ func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) err
 		return renderErr
 	}
 	return answerErr
+}
+
+func readyMessage(ctx context.Context, db *database.Database, chatID int64) (string, error) {
+	careers, careerErr := db.SelectedCareers(ctx, chatID)
+	if careerErr != nil {
+		return "", careerErr
+	}
+	keywords, keywordErr := db.Keywords(ctx, chatID)
+	if keywordErr != nil {
+		return "", keywordErr
+	}
+	if len(careers) == 0 && len(keywords) == 0 {
+		return "🌱 Todavía no tienes filtros elegidos. Selecciona al menos una carrera o agrega palabras clave para empezar.", nil
+	}
+	return "🎉 ¡Ya está todo listo!\n\nCada día, a partir de las 11:00 p. m. (hora de Bolivia), te enviaré en cuanto pueda las convocatorias que coincidan con tus carreras o palabras clave. 📬✨\n\nPuedes cambiar tus filtros cuando quieras desde este menú. 💛", nil
 }
 
 func (bot *Bot) showCareers(ctx context.Context, message *Message, page int) error {

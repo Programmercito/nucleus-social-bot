@@ -21,7 +21,7 @@ go mod tidy
 go run ./cmd bot
 ```
 
-Kubernetes ejecuta este modo como un CronJob diario a las 00:00:
+Kubernetes ejecuta este modo como un CronJob diario a las 23:00 (11:00 p. m., hora de Bolivia):
 
 ```powershell
 go run ./cmd process
@@ -35,7 +35,9 @@ go build -o sicoes.exe ./cmd
 .\sicoes.exe process
 ```
 
-En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
+En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Al guardar al menos una carrera o palabra clave, el bot confirma que quedó listo para enviar coincidencias cada día desde las 11:00 p. m. (hora de Bolivia). Usa `/cancel` para cancelar la escritura de palabras y `/about` para ver quién desarrolló el bot.
+
+Las respuestas de configuración y `/about` se envían sin notificación. Los mensajes de convocatorias coincidentes sí notifican para que no te pierdas una oportunidad.
 
 Se pueden guardar hasta 4 palabras o frases; cada entrada debe tener al menos 4 letras, sin contar espacios. Si una entrada es más corta, se rechaza la lista completa y se conservan los filtros anteriores.
 
@@ -43,7 +45,7 @@ Puedes pausar tus avisos con `🔕 Desactivar mis avisos`; tus filtros quedan gu
 
 `process` es de una sola ejecución; Kubernetes decide la hora. Cada convocatoria visible cuyo ID todavía no está en SQLite se inserta con `processed=0` —también en la primera ejecución—. Luego se recorren los usuarios en lotes de 20 y, para cada usuario, se revisan las pendientes por ID de carrera y luego por palabras. Tras recorrer a todos los usuarios, las completadas pasan a `processed=1`. Al actualizar desde la versión anterior, los avisos procesados que siguen visibles se reencolan una vez; el historial por chat evita reenviar los que ya se enviaron. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
 
-Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `timeZone: "America/La_Paz"`, `concurrencyPolicy: Forbid` y ejecuta `/app/sicoes process`. Kubernetes se encarga de la hora; la app no necesita `TIMEZONE`. El bot y el CronJob deben montar la misma base SQLite persistente en `DATABASE_PATH`.
+Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 23 * * *"`, `timeZone: "America/La_Paz"`, `concurrencyPolicy: Forbid` y ejecuta `/app/sicoes process`. Kubernetes se encarga de la hora; la app no necesita `TIMEZONE`. El bot y el CronJob deben montar la misma base SQLite persistente en `DATABASE_PATH`.
 
 ## Variables `.env`
 

@@ -52,7 +52,7 @@ func TestHandleUnknownInputPromptsForStartWithoutBreakingKeywordSetup(t *testing
 			name:           "keyword text during setup",
 			text:           "obras, ingeniero civil",
 			awaitingWords:  true,
-			wantReply:      "✅ ¡Palabras guardadas! Te avisaré cuando encuentre convocatorias relacionadas.",
+			wantReply:      "🎉 ¡Ya está todo listo!\n\nCada día, a partir de las 11:00 p. m. (hora de Bolivia), te enviaré en cuanto pueda las convocatorias que coincidan con tus carreras o palabras clave. 📬✨\n\nPuedes cambiar tus filtros cuando quieras desde este menú. 💛",
 			wantSavedWords: []string{"ingeniero civil", "obras"},
 		},
 	}
@@ -111,6 +111,85 @@ func TestHandleUnknownInputPromptsForStartWithoutBreakingKeywordSetup(t *testing
 				if strings.Join(got, ",") != strings.Join(test.wantSavedWords, ",") {
 					t.Errorf("saved keywords = %q, want %q", got, test.wantSavedWords)
 				}
+			}
+		})
+	}
+}
+
+func TestAboutCommandRepliesSilentlyWithDeveloperLink(t *testing.T) {
+	var payload struct {
+		Text                string `json:"text"`
+		DisableNotification bool   `json:"disable_notification"`
+	}
+	client := NewClient("test-token")
+	client.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+		}, nil
+	})}
+	bot := NewBot(client, nil, nil)
+	update := Update{Message: &Message{Text: "/about", Chat: struct {
+		ID int64 `json:"id"`
+	}{ID: 123}}}
+	if err := bot.handle(context.Background(), update); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload.Text, "https://adcitos.com") || !strings.Contains(payload.Text, "Saludos y besos") {
+		t.Errorf("/about reply = %q; want developer link and greeting", payload.Text)
+	}
+	if !payload.DisableNotification {
+		t.Error("/about reply should disable notifications")
+	}
+}
+
+func TestReadyMessageAcceptsEitherFilterOrBoth(t *testing.T) {
+	tests := []struct {
+		name      string
+		careers   bool
+		keywords  bool
+		wantReady bool
+	}{
+		{name: "career only", careers: true, wantReady: true},
+		{name: "keyword only", keywords: true, wantReady: true},
+		{name: "both", careers: true, keywords: true, wantReady: true},
+		{name: "no filters", wantReady: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, err := database.Open(t.TempDir() + "/test.sqlite")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			ctx := context.Background()
+			const chatID = int64(123)
+			if err := db.EnsureUser(ctx, chatID); err != nil {
+				t.Fatal(err)
+			}
+			if test.careers {
+				if err := db.ToggleCareer(ctx, chatID, database.Career{ID: "career-1", Name: "Engineering"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.keywords {
+				if err := db.SaveKeywords(ctx, chatID, []string{"roads"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			message, err := readyMessage(ctx, db, chatID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(message, "¡Ya está todo listo!"); got != test.wantReady {
+				t.Errorf("ready message = %q; ready = %t, want %t", message, got, test.wantReady)
+			}
+			if test.wantReady && !strings.Contains(message, "11:00 p. m.") {
+				t.Errorf("ready message = %q; want daily 11 p. m. schedule", message)
 			}
 		})
 	}
