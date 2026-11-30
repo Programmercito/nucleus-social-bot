@@ -48,8 +48,10 @@ jobs:
           ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "cd /opt/codes/bot-dockers && git pull"
           scp -o StrictHostKeyChecking=no -i ./private_key -r bot ${{ secrets.USER }}@${{ secrets.SERVER }}:/opt/sicoes-bot/
           ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "cp /opt/codes/bot-dockers/sicoes-bot/Dockerfile /opt/sicoes-bot/"
-          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "cd /opt/sicoes-bot && docker build -t localhost:32000/sicoes-bot:latest -f Dockerfile ."
+          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "cd /opt/sicoes-bot && docker build -t localhost:32000/sicoes-bot:${{ github.sha }} -t localhost:32000/sicoes-bot:latest -f Dockerfile ."
+          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "docker push localhost:32000/sicoes-bot:${{ github.sha }}"
           ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "docker push localhost:32000/sicoes-bot:latest"
           ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl apply -f /opt/codes/bot-dockers/sicoes-bot/service.yaml"
-          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl set image deployment/sicoes-bot bot=localhost:32000/sicoes-bot:latest -n sicoes-bot"
-          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl set image cronjob/sicoes-process process=localhost:32000/sicoes-bot:latest -n sicoes-bot"
+          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl set image deployment/sicoes-bot bot=localhost:32000/sicoes-bot:${{ github.sha }} -n sicoes-bot"
+          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl rollout status deployment/sicoes-bot -n sicoes-bot --timeout=180s"
+          ssh -o StrictHostKeyChecking=no -i ./private_key ${{ secrets.USER }}@${{ secrets.SERVER }} "microk8s kubectl set image cronjob/sicoes-process process=localhost:32000/sicoes-bot:${{ github.sha }} -n sicoes-bot"
