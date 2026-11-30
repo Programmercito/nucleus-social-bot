@@ -55,6 +55,103 @@ func TestCareerCacheCanRepresentLoadedCache(t *testing.T) {
 	}
 }
 
+func TestNotificationPreferenceControlsUserBatches(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, chatID := range []int64{1, 2, 3} {
+		if err := db.EnsureUser(ctx, chatID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetNotificationsEnabled(ctx, 2, false); err != nil {
+		t.Fatal(err)
+	}
+
+	for chatID, want := range map[int64]bool{1: true, 2: false, 3: true} {
+		got, err := db.NotificationsEnabled(ctx, chatID)
+		if err != nil || got != want {
+			t.Errorf("NotificationsEnabled(%d) = %t, %v; want %t", chatID, got, err, want)
+		}
+	}
+	firstBatch, err := db.UserIDsBatch(ctx, nil, 2)
+	if err != nil || len(firstBatch) != 2 || firstBatch[0] != 1 || firstBatch[1] != 3 {
+		t.Fatalf("enabled users batch = %v, %v; want [1 3]", firstBatch, err)
+	}
+
+	if err := db.SetNotificationsEnabled(ctx, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	allUsers, err := db.UserIDsBatch(ctx, nil, 3)
+	if err != nil || len(allUsers) != 3 {
+		t.Fatalf("users after re-enable = %v, %v; want all 3 users", allUsers, err)
+	}
+}
+
+func TestStopUserClearsFiltersAndDisablesNotifications(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	const chatID = int64(123)
+	if err := db.EnsureUser(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ToggleCareer(ctx, chatID, Career{ID: "career-1", Name: "Engineering"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveKeywords(ctx, chatID, []string{"roads", "bridges"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.StopUser(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	careers, err := db.SelectedCareers(ctx, chatID)
+	if err != nil || len(careers) != 0 {
+		t.Fatalf("selected careers after stop = %v, %v; want none", careers, err)
+	}
+	keywords, err := db.Keywords(ctx, chatID)
+	if err != nil || len(keywords) != 0 {
+		t.Fatalf("keywords after stop = %v, %v; want none", keywords, err)
+	}
+	if enabled, err := db.NotificationsEnabled(ctx, chatID); err != nil || enabled {
+		t.Fatalf("notifications enabled after stop = %t, %v; want false", enabled, err)
+	}
+}
+
+func TestOpenMigratesExistingUsersAsNotificationsEnabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "older-users.sqlite")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`CREATE TABLE users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO users(chat_id) VALUES (123)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	enabled, err := db.NotificationsEnabled(context.Background(), 123)
+	if err != nil || !enabled {
+		t.Fatalf("existing user's notifications enabled = %t, %v; want true", enabled, err)
+	}
+}
+
 func TestOpportunityStateTracksNewIDs(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

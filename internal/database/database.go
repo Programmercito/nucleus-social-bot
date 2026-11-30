@@ -51,7 +51,7 @@ func (db *Database) Close() error { return db.conn.Close() }
 
 func (db *Database) initialize(ctx context.Context) error {
 	statements := []string{
-		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, notifications_enabled INTEGER NOT NULL DEFAULT 1)`,
 		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0)`,
@@ -67,6 +67,43 @@ func (db *Database) initialize(ctx context.Context) error {
 	}
 	if err := db.ensureOpportunityRetryColumn(ctx); err != nil {
 		return err
+	}
+	if err := db.ensureUserNotificationsColumn(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (db *Database) ensureUserNotificationsColumn(ctx context.Context) error {
+	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(users)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "notifications_enabled" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := db.conn.ExecContext(ctx, `ALTER TABLE users ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return fmt.Errorf("add notification preference to users: %w", err)
 	}
 	return nil
 }
@@ -250,6 +287,35 @@ func (db *Database) EnsureUser(ctx context.Context, chatID int64) error {
 	return err
 }
 
+func (db *Database) NotificationsEnabled(ctx context.Context, chatID int64) (bool, error) {
+	var enabled bool
+	err := db.conn.QueryRowContext(ctx, `SELECT notifications_enabled FROM users WHERE chat_id = ?`, chatID).Scan(&enabled)
+	return enabled, err
+}
+
+func (db *Database) SetNotificationsEnabled(ctx context.Context, chatID int64, enabled bool) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE users SET notifications_enabled = ? WHERE chat_id = ?`, enabled, chatID)
+	return err
+}
+
+func (db *Database) StopUser(ctx context.Context, chatID int64) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM selected_careers WHERE chat_id = ?`, chatID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM keywords WHERE chat_id = ?`, chatID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET notifications_enabled = 0 WHERE chat_id = ?`, chatID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (db *Database) CareersCached(ctx context.Context) (bool, error) {
 	var exists int
 	err := db.conn.QueryRowContext(ctx, `SELECT 1 FROM app_state WHERE key = 'careers_loaded'`).Scan(&exists)
@@ -378,10 +444,10 @@ func (db *Database) Keywords(ctx context.Context, chatID int64) ([]string, error
 }
 
 func (db *Database) UserIDsBatch(ctx context.Context, after *int64, limit int) ([]int64, error) {
-	query := `SELECT chat_id FROM users ORDER BY chat_id LIMIT ?`
+	query := `SELECT chat_id FROM users WHERE notifications_enabled = 1 ORDER BY chat_id LIMIT ?`
 	args := []any{limit}
 	if after != nil {
-		query = `SELECT chat_id FROM users WHERE chat_id > ? ORDER BY chat_id LIMIT ?`
+		query = `SELECT chat_id FROM users WHERE notifications_enabled = 1 AND chat_id > ? ORDER BY chat_id LIMIT ?`
 		args = []any{*after, limit}
 	}
 	rows, err := db.conn.QueryContext(ctx, query, args...)

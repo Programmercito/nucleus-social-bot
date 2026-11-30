@@ -58,10 +58,35 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 	if fields := strings.Fields(text); len(fields) > 0 {
 		command = strings.SplitN(fields[0], "@", 2)[0]
 	}
-	if command == "/start" {
+	if command == "/stop" {
 		bot.awaitingWords[chatID] = false
 		if err := bot.db.EnsureUser(ctx, chatID); err != nil {
 			return err
+		}
+		if err := bot.db.StopUser(ctx, chatID); err != nil {
+			return err
+		}
+		return bot.client.SendMessage(ctx, chatID,
+			"🧹 ¡Hecho! Borré tus filtros y dejé tus avisos en pausa. Gracias por haberme dejado ayudarte 💛\n\nCuando quieras empezar de nuevo, aquí estaré: envía /start o /config y armamos nuevos filtros juntos. 🌱", nil)
+	}
+	if command == "/start" || command == "/config" {
+		bot.awaitingWords[chatID] = false
+		if err := bot.db.EnsureUser(ctx, chatID); err != nil {
+			return err
+		}
+		enabled, err := bot.db.NotificationsEnabled(ctx, chatID)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			if err := bot.db.SetNotificationsEnabled(ctx, chatID, true); err != nil {
+				return err
+			}
+			return bot.client.SendMessage(ctx, chatID,
+				"🔔 ¡Avisos activados nuevamente! Ya puedes configurar o revisar tus filtros desde el menú.\n\n¿Qué te gustaría hacer? 👇", mainMenu())
+		}
+		if command == "/config" {
+			return bot.client.SendMessage(ctx, chatID, "🎯 Configura tus alertas o revisa tus filtros desde este menú. 👇", mainMenu())
 		}
 		return bot.client.SendMessage(ctx, chatID,
 			"👋 ¡Bienvenido/a a tu asistente de convocatorias!\n\n"+
@@ -75,7 +100,7 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 	}
 	if strings.HasPrefix(command, "/") {
 		return bot.client.SendMessage(ctx, chatID,
-			"🤔 No reconozco ese comando.\n\nPara configurar tus alertas, envía /start.", nil)
+			"🤔 No reconozco ese comando.\n\nPara configurar tus alertas, envía /start o /config.", nil)
 	}
 	if !bot.awaitingWords[chatID] {
 		return bot.client.SendMessage(ctx, chatID,
@@ -139,6 +164,15 @@ func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) err
 	case data == "menu:show":
 		bot.awaitingWords[chatID] = false
 		renderErr = bot.showFilters(ctx, callback.Message)
+	case data == "menu:disable":
+		bot.awaitingWords[chatID] = false
+		if err := bot.db.SetNotificationsEnabled(ctx, chatID, false); err != nil {
+			renderErr = err
+			break
+		}
+		answer = "🔕 Avisos desactivados"
+		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID,
+			"🔕 Desactivé tus avisos y el filtrado de convocatorias.\n\nTus filtros quedaron guardados. Puedes volver cuando quieras con /start o /config. 👋", nil)
 	case data == "menu:home":
 		bot.awaitingWords[chatID] = false
 		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID, "🎯 ¿Qué filtros quieres configurar?", mainMenu())
@@ -232,6 +266,7 @@ func mainMenu() Keyboard {
 		{{Text: "🎓 Elegir carreras", CallbackData: "menu:careers"}},
 		{{Text: "🔎 Configurar palabras", CallbackData: "menu:keywords"}},
 		{{Text: "📋 Ver mis filtros", CallbackData: "menu:show"}},
+		{{Text: "🔕 Desactivar mis avisos", CallbackData: "menu:disable"}},
 	}}
 }
 

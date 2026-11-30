@@ -37,6 +37,8 @@ go build -o sicoes.exe ./cmd
 
 En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
 
+Puedes pausar tus avisos con `🔕 Desactivar mis avisos`; tus filtros quedan guardados. Para reactivarlos y volver a configurar tus alertas, envía `/start` o `/config`. Si quieres borrar todos tus filtros y detener los avisos, envía `/stop`.
+
 `process` es de una sola ejecución; Kubernetes decide la hora. Cada convocatoria visible cuyo ID todavía no está en SQLite se inserta con `processed=0` —también en la primera ejecución—. Luego se recorren los usuarios en lotes de 20 y, para cada usuario, se revisan las pendientes por ID de carrera y luego por palabras. Tras recorrer a todos los usuarios, las completadas pasan a `processed=1`. Al actualizar desde la versión anterior, los avisos procesados que siguen visibles se reencolan una vez; el historial por chat evita reenviar los que ya se enviaron. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
 
 Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `timeZone: "America/La_Paz"`, `concurrencyPolicy: Forbid` y ejecuta `/app/sicoes process`. Kubernetes se encarga de la hora; la app no necesita `TIMEZONE`. El bot y el CronJob deben montar la misma base SQLite persistente en `DATABASE_PATH`.

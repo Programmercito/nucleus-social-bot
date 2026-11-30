@@ -21,13 +21,15 @@ func (source fakeSource) Opportunities(context.Context) ([]map[string]any, error
 type fakeSender struct {
 	texts   []string
 	markups []any
+	chatIDs []int64
 	err     error
 }
 
-func (sender *fakeSender) SendMessage(_ context.Context, _ int64, text string, markup any) error {
+func (sender *fakeSender) SendMessage(_ context.Context, chatID int64, text string, markup any) error {
 	if sender.err != nil {
 		return sender.err
 	}
+	sender.chatIDs = append(sender.chatIDs, chatID)
 	sender.texts = append(sender.texts, text)
 	sender.markups = append(sender.markups, markup)
 	return nil
@@ -138,6 +140,36 @@ func TestSendMatchesEvaluatesOnlyNewNotices(t *testing.T) {
 	pending, err := db.PendingOpportunities(ctx)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending after successful processing = %d, err=%v; want 0", len(pending), err)
+	}
+}
+
+func TestSendMatchesSkipsUsersWithNotificationsDisabled(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, chatID := range []int64{123, 456} {
+		if err := db.EnsureUser(ctx, chatID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveKeywords(ctx, chatID, []string{"architect"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetNotificationsEnabled(ctx, 123, false); err != nil {
+		t.Fatal(err)
+	}
+
+	sender := &fakeSender{}
+	service := New(db, fakeSource{notices: []map[string]any{{"id": "new", "title": "architect"}}}, sender, "", 0, 0)
+	sent, err := service.SendMatches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != 1 || len(sender.chatIDs) != 1 || sender.chatIDs[0] != 456 {
+		t.Fatalf("sent=%d to chats %v; want only enabled chat 456", sent, sender.chatIDs)
 	}
 }
 
