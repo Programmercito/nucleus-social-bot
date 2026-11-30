@@ -97,10 +97,11 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 			return bot.client.SendSilentMessage(ctx, chatID, "🎯 Configura tus alertas o revisa tus filtros desde este menú. 👇", mainMenu())
 		}
 		return bot.client.SendSilentMessage(ctx, chatID,
-			"👋 ¡Bienvenido/a a tu asistente de convocatorias!\n\n"+
-				"Te ayudo a encontrar oportunidades publicadas en ADCitos.com y te aviso cuando haya convocatorias SICOES que coincidan con tus intereses. 🎯\n\n"+
-				"Para empezar, elige tus carreras, agrega palabras clave o combina ambos filtros. Puedes guardar hasta 4 carreras y 4 palabras o frases.\n\n"+
-				"¿Qué te gustaría configurar primero? 👇", mainMenu())
+			"👋✨ ¡Hola! Soy tu bot de convocatorias del SICOES.\n\n"+
+				"🔎 Te ayudaré a encontrar oportunidades publicadas en ADCitos.com y te avisaré cuando haya convocatorias que coincidan con tus intereses.\n\n"+
+				"🎓 Elige hasta 4 carreras, agrega hasta 4 palabras o frases, o combina ambos filtros.\n\n"+
+				"🌙 Cuando termines de configurarlos, te contaré cómo recibirás tus avisos.\n\n"+
+				"👇 ¡Empecemos!", mainMenu())
 	}
 	if command == "/cancel" {
 		bot.awaitingWords[chatID] = false
@@ -225,7 +226,7 @@ func readyMessage(ctx context.Context, db *database.Database, chatID int64) (str
 	if len(careers) == 0 && len(keywords) == 0 {
 		return "🌱 Todavía no tienes filtros elegidos. Selecciona al menos una carrera o agrega palabras clave para empezar.", nil
 	}
-	return "🎉 ¡Ya está todo listo!\n\nCada día, a partir de las 11:00 p. m. (hora de Bolivia), te enviaré en cuanto pueda las convocatorias que coincidan con tus carreras o palabras clave. 📬✨\n\nPuedes cambiar tus filtros cuando quieras desde este menú. 💛", nil
+	return "🎉 ¡Listo! Guardé tus filtros.\n\n🌙 Desde las 11:00 p. m. (hora de Bolivia), cada día te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave. 📩\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛", nil
 }
 
 func (bot *Bot) showCareers(ctx context.Context, message *Message, page int) error {

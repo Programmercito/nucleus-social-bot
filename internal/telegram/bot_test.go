@@ -52,7 +52,7 @@ func TestHandleUnknownInputPromptsForStartWithoutBreakingKeywordSetup(t *testing
 			name:           "keyword text during setup",
 			text:           "obras, ingeniero civil",
 			awaitingWords:  true,
-			wantReply:      "🎉 ¡Ya está todo listo!\n\nCada día, a partir de las 11:00 p. m. (hora de Bolivia), te enviaré en cuanto pueda las convocatorias que coincidan con tus carreras o palabras clave. 📬✨\n\nPuedes cambiar tus filtros cuando quieras desde este menú. 💛",
+			wantReply:      "🎉 ¡Listo! Guardé tus filtros.\n\n🌙 Desde las 11:00 p. m. (hora de Bolivia), cada día te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave. 📩\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛",
 			wantSavedWords: []string{"ingeniero civil", "obras"},
 		},
 	}
@@ -185,13 +185,63 @@ func TestReadyMessageAcceptsEitherFilterOrBoth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(message, "¡Ya está todo listo!"); got != test.wantReady {
+			if got := strings.Contains(message, "🎉 ¡Listo!"); got != test.wantReady {
 				t.Errorf("ready message = %q; ready = %t, want %t", message, got, test.wantReady)
 			}
 			if test.wantReady && !strings.Contains(message, "11:00 p. m.") {
 				t.Errorf("ready message = %q; want daily 11 p. m. schedule", message)
 			}
 		})
+	}
+}
+
+func TestFinishingCareerSelectionShowsDailyElevenPMSchedule(t *testing.T) {
+	db, err := database.Open(t.TempDir() + "/test.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	const chatID = int64(123)
+	if err := db.EnsureUser(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ToggleCareer(ctx, chatID, database.Career{ID: "career-1", Name: "Engineering"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var editText string
+	client := NewClient("test-token")
+	client.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		var payload map[string]json.RawMessage
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		if request.URL.Path == "/bottest-token/editMessageText" {
+			if err := json.Unmarshal(payload["text"], &editText); err != nil {
+				return nil, err
+			}
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+		}, nil
+	})}
+	bot := NewBot(client, db, nil)
+	update := Update{CallbackQuery: &CallbackQuery{
+		ID:   "callback-1",
+		Data: "menu:home",
+		Message: &Message{MessageID: 7, Chat: struct {
+			ID int64 `json:"id"`
+		}{ID: chatID}},
+	}}
+	if err := bot.handle(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(editText, "11:00 p. m. (hora de Bolivia)") || !strings.Contains(editText, "SICOES") {
+		t.Errorf("career setup confirmation = %q; want daily SICOES schedule at 11 p. m.", editText)
 	}
 }
 
