@@ -14,7 +14,7 @@ Copy-Item .env.example .env
 
 Edita `.env` con el token y la URL real. No subas ese archivo al repositorio.
 
-## Ejecutar
+## Ejecutar 
 
 ```powershell
 go mod tidy
