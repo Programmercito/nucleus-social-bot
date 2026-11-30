@@ -290,3 +290,55 @@ func TestStopCommandClearsFiltersPausesAlertsAndRepliesWarmly(t *testing.T) {
 		t.Errorf("notifications enabled after /stop = %t, %v; want false", enabled, err)
 	}
 }
+
+func TestKeywordSetupRejectsShortEntriesWithoutReplacingSavedFilters(t *testing.T) {
+	db, err := database.Open(t.TempDir() + "/test.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	const chatID = int64(123)
+	if err := db.EnsureUser(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveKeywords(ctx, chatID, []string{"obras"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var reply string
+	client := NewClient("test-token")
+	client.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		var payload struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		reply = payload.Text
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+		}, nil
+	})}
+	bot := NewBot(client, db, nil)
+	bot.awaitingWords[chatID] = true
+	update := Update{Message: &Message{Text: "sol, ingeniero civil", Chat: struct {
+		ID int64 `json:"id"`
+	}{ID: chatID}}}
+	if err := bot.handle(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(reply, "al menos 4 letras") {
+		t.Errorf("short-keyword reply = %q; want minimum-length guidance", reply)
+	}
+	if !bot.awaitingWords[chatID] {
+		t.Error("keyword setup ended after rejecting a short entry")
+	}
+	keywords, err := db.Keywords(ctx, chatID)
+	if err != nil || len(keywords) != 1 || keywords[0] != "obras" {
+		t.Errorf("saved keywords after rejection = %v, %v; want original [obras]", keywords, err)
+	}
+}

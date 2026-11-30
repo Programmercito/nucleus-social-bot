@@ -84,9 +84,51 @@ func TestMatchesKeywordAcrossFields(t *testing.T) {
 	}
 }
 
+func TestKeywordMatchingIgnoresCaseAndAccentMarksButKeepsEnyeDistinct(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		keyword string
+		want    bool
+	}{
+		{
+			name:    "unaccented lowercase keyword matches accented uppercase description",
+			text:    "ADQUISICIÓN DE EQUIPOS",
+			keyword: "adquisicion",
+			want:    true,
+		},
+		{
+			name:    "accented uppercase keyword matches unaccented lowercase title",
+			text:    "adquisicion de equipos",
+			keyword: "ADQUISICIÓN",
+			want:    true,
+		},
+		{
+			name:    "enye is not treated as n",
+			text:    "ano",
+			keyword: "año",
+			want:    false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := Matches(map[string]any{"title": test.text}, nil, []string{test.keyword})
+			if got != test.want {
+				t.Errorf("Matches(%q, %q) = %t; want %t", test.text, test.keyword, got, test.want)
+			}
+		})
+	}
+}
+
 func TestDoesNotMatchWithoutFilters(t *testing.T) {
 	if Matches(map[string]any{"titulo": "Obra"}, nil, nil) {
 		t.Fatal("notice should not match empty filters")
+	}
+}
+
+func TestMatchesIgnoresLegacyKeywordsShorterThanFourLetters(t *testing.T) {
+	if Matches(map[string]any{"title": "sol para una escuela"}, nil, []string{"sol"}) {
+		t.Fatal("keyword shorter than four letters should not match")
 	}
 }
 

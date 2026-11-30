@@ -37,6 +37,8 @@ go build -o sicoes.exe ./cmd
 
 En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
 
+Se pueden guardar hasta 4 palabras o frases; cada entrada debe tener al menos 4 letras, sin contar espacios. Si una entrada es más corta, se rechaza la lista completa y se conservan los filtros anteriores.
+
 Puedes pausar tus avisos con `🔕 Desactivar mis avisos`; tus filtros quedan guardados. Para reactivarlos y volver a configurar tus alertas, envía `/start` o `/config`. Si quieres borrar todos tus filtros y detener los avisos, envía `/stop`.
 
 `process` es de una sola ejecución; Kubernetes decide la hora. Cada convocatoria visible cuyo ID todavía no está en SQLite se inserta con `processed=0` —también en la primera ejecución—. Luego se recorren los usuarios en lotes de 20 y, para cada usuario, se revisan las pendientes por ID de carrera y luego por palabras. Tras recorrer a todos los usuarios, las completadas pasan a `processed=1`. Al actualizar desde la versión anterior, los avisos procesados que siguen visibles se reencolan una vez; el historial por chat evita reenviar los que ya se enviaron. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
@@ -59,7 +61,7 @@ Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `
 
 Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`).
 
-El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni tildes en `title`, `description`, `object`/`objeto`, `entity`/`entidad` y categoría. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
+El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni acentos en `title`, `description`, `object`/`objeto`, `entity`/`entidad` y categoría; la `ñ` se mantiene distinta de la `n`. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
 
 El mensaje muestra el título y los detalles con emojis; quita las líneas `Objeto:` y `CUCE:` de `description` para evitar duplicar el título y no exponer el CUCE. Los botones inline son `🌐 ADCitos.com` y `📣 Ver anuncio`; el segundo abre `SICOES_SHARE_URL_BASE/{id}/share` (por ejemplo, `https://adcitos.com/api/ads/41870/share`).
 

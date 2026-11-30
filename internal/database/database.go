@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"unicode"
 
 	_ "modernc.org/sqlite"
 )
@@ -19,6 +20,21 @@ type Career struct {
 type Opportunity struct {
 	ID      string
 	Payload string
+}
+
+var ErrKeywordTooShort = errors.New("each keyword or phrase must contain at least four letters")
+
+func KeywordHasMinimumLength(keyword string) bool {
+	letters := 0
+	for _, char := range keyword {
+		if unicode.IsLetter(char) {
+			letters++
+			if letters >= 4 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type Database struct {
@@ -410,6 +426,11 @@ func (db *Database) ToggleCareer(ctx context.Context, chatID int64, career Caree
 }
 
 func (db *Database) SaveKeywords(ctx context.Context, chatID int64, words []string) error {
+	for _, word := range words {
+		if !KeywordHasMinimumLength(word) {
+			return ErrKeywordTooShort
+		}
+	}
 	tx, err := db.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err

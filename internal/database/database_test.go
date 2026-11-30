@@ -55,6 +55,33 @@ func TestCareerCacheCanRepresentLoadedCache(t *testing.T) {
 	}
 }
 
+func TestSaveKeywordsRejectsEntriesWithFewerThanFourLetters(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	const chatID = int64(123)
+	if err := db.EnsureUser(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveKeywords(ctx, chatID, []string{"obras"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.SaveKeywords(ctx, chatID, []string{"sol", "ingeniero civil"}); err != ErrKeywordTooShort {
+		t.Fatalf("SaveKeywords() error = %v; want ErrKeywordTooShort", err)
+	}
+	keywords, err := db.Keywords(ctx, chatID)
+	if err != nil || len(keywords) != 1 || keywords[0] != "obras" {
+		t.Fatalf("saved keywords after rejection = %v, %v; want original [obras]", keywords, err)
+	}
+	if !KeywordHasMinimumLength("añoa") || !KeywordHasMinimumLength("ingeniero civil") || KeywordHasMinimumLength("sol") {
+		t.Error("minimum keyword length should count Unicode letters and ignore spaces")
+	}
+}
+
 func TestNotificationPreferenceControlsUserBatches(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

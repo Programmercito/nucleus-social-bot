@@ -170,6 +170,9 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 			}
 			terms := make([]string, 0, len(keywords))
 			for _, keyword := range keywords {
+				if !database.KeywordHasMinimumLength(keyword) {
+					continue
+				}
 				if term := Normalize(keyword); term != "" {
 					terms = append(terms, term)
 				}
@@ -235,6 +238,9 @@ func Matches(notice map[string]any, careers []database.Career, keywords []string
 	}
 	terms := make([]string, 0, len(keywords))
 	for _, keyword := range keywords {
+		if !database.KeywordHasMinimumLength(keyword) {
+			continue
+		}
 		if term := Normalize(keyword); term != "" {
 			terms = append(terms, term)
 		}
@@ -321,9 +327,13 @@ func matchesNormalizedContent(content string, normalizedTerms []string) bool {
 }
 
 func Normalize(value string) string {
-	decomposed := norm.NFD.String(strings.ToLower(value))
+	decomposed := []rune(norm.NFD.String(strings.ToLower(value)))
 	var result strings.Builder
-	for _, char := range decomposed {
+	for index, char := range decomposed {
+		if char == 'n' && index+1 < len(decomposed) && decomposed[index+1] == '\u0303' {
+			result.WriteRune('ñ')
+			continue
+		}
 		if !unicode.Is(unicode.Mn, char) {
 			result.WriteRune(char)
 		}

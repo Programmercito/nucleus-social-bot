@@ -121,6 +121,12 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 	if len(words) > 4 {
 		return bot.client.SendMessage(ctx, chatID, "⚠️ Puedes guardar hasta 4 palabras o frases. Inténtalo de nuevo con menos términos.", nil)
 	}
+	for _, word := range words {
+		if !database.KeywordHasMinimumLength(word) {
+			return bot.client.SendMessage(ctx, chatID,
+				"⚠️ Cada palabra o frase debe tener al menos 4 letras (sin contar espacios). No se aceptan vocales ni sílabas sueltas.\n\nPor ejemplo: obras, ingeniero civil", nil)
+		}
+	}
 	if err := bot.db.SaveKeywords(ctx, chatID, words); err != nil {
 		return err
 	}
@@ -168,7 +174,7 @@ func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) err
 	case data == "menu:keywords":
 		bot.awaitingWords[chatID] = true
 		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID,
-			"🔎 Configura tus palabras clave\n\nEscribe hasta 4 palabras o frases separadas por comas. Esto reemplazará tu lista actual.\n\nEjemplo: obras, ingeniero civil\n\nEnvía /cancel si quieres volver al menú.", nil)
+			"🔎 Configura tus palabras clave\n\nEscribe hasta 4 palabras o frases separadas por comas. Cada entrada debe tener al menos 4 letras (sin contar espacios). Esto reemplazará tu lista actual.\n\nEjemplo: obras, ingeniero civil\n\nEnvía /cancel si quieres volver al menú.", nil)
 	case data == "menu:show":
 		bot.awaitingWords[chatID] = false
 		renderErr = bot.showFilters(ctx, callback.Message)
