@@ -6,12 +6,14 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"sicoes-telegram-bot/internal/database"
 	"sicoes-telegram-bot/internal/notifier"
 )
 
 const careersPerPage = 8
+const telegramPollingRetryDelay = 5 * time.Second
 
 type Bot struct {
 	client        *Client
@@ -26,13 +28,19 @@ func NewBot(client *Client, db *database.Database, service *notifier.Service) *B
 
 func (bot *Bot) Run(ctx context.Context) error {
 	offset := 0
+	log.Print("Telegram long polling loop started")
 	for {
 		updates, err := bot.client.Updates(ctx, offset)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Printf("Telegram polling error: %v", err)
+			log.Printf("Telegram getUpdates failed at offset %d: %v; retrying in %s", offset, err, telegramPollingRetryDelay)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(telegramPollingRetryDelay):
+			}
 			continue
 		}
 		for _, update := range updates {
