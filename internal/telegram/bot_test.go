@@ -52,7 +52,7 @@ func TestHandleUnknownInputPromptsForStartWithoutBreakingKeywordSetup(t *testing
 			name:           "keyword text during setup",
 			text:           "obras, ingeniero civil",
 			awaitingWords:  true,
-			wantReply:      "🎉 ¡Listo! Guardé tus filtros.\n\n🌙 Desde las 11:00 p. m. (hora de Bolivia), cada día te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave. 📩\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛",
+			wantReply:      "🎉 ¡Listo! Guardé tus filtros.\n\n🕚 HORARIO DE AVISOS\nTodos los días a las 11:00 p. m. (hora de Bolivia).\n\n📩 A esa hora te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave.\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛",
 			wantSavedWords: []string{"ingeniero civil", "obras"},
 		},
 	}
@@ -240,7 +240,7 @@ func TestFinishingCareerSelectionShowsDailyElevenPMSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(editText, "11:00 p. m. (hora de Bolivia)") || !strings.Contains(editText, "SICOES") {
+	if !strings.Contains(editText, "Todos los días a las 11:00 p. m. (hora de Bolivia)") || !strings.Contains(editText, "SICOES") {
 		t.Errorf("career setup confirmation = %q; want daily SICOES schedule at 11 p. m.", editText)
 	}
 }

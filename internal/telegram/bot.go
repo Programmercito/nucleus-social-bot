@@ -226,7 +226,7 @@ func readyMessage(ctx context.Context, db *database.Database, chatID int64) (str
 	if len(careers) == 0 && len(keywords) == 0 {
 		return "🌱 Todavía no tienes filtros elegidos. Selecciona al menos una carrera o agrega palabras clave para empezar.", nil
 	}
-	return "🎉 ¡Listo! Guardé tus filtros.\n\n🌙 Desde las 11:00 p. m. (hora de Bolivia), cada día te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave. 📩\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛", nil
+	return "🎉 ¡Listo! Guardé tus filtros.\n\n🕚 HORARIO DE AVISOS\nTodos los días a las 11:00 p. m. (hora de Bolivia).\n\n📩 A esa hora te enviaré las convocatorias del SICOES que coincidan con tus carreras o palabras clave.\n\n📬 Puedes cambiar tus filtros cuando quieras desde este menú. 💛", nil
 }
 
 func (bot *Bot) showCareers(ctx context.Context, message *Message, page int) error {
