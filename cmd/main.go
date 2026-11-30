@@ -38,7 +38,14 @@ func main() {
 		time.Duration(settings.HTTPTimeoutSec)*time.Second,
 	)
 	client := telegram.NewClient(settings.TelegramToken)
-	service := notifier.New(db, api, client, settings.ShareURLBase)
+	service := notifier.New(
+		db,
+		api,
+		client,
+		settings.ShareURLBase,
+		time.Duration(settings.TelegramGlobalDelayMs)*time.Millisecond,
+		time.Duration(settings.TelegramChatDelayMs)*time.Millisecond,
+	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

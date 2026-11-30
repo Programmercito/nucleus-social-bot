@@ -37,7 +37,7 @@ go build -o sicoes.exe ./cmd
 
 En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Usa `/cancel` para cancelar la escritura de palabras.
 
-`process` es de una sola ejecución; Kubernetes decide la hora. La primera ejecución registra lo que ya existe como línea base con `processed=1`. En ejecuciones siguientes, IDs nuevos se insertan con `processed=0`; después de evaluar todos los chats, pasan a `1`. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
+`process` es de una sola ejecución; Kubernetes decide la hora. Cada convocatoria visible cuyo ID todavía no está en SQLite se inserta con `processed=0` —también en la primera ejecución—. Luego se recorren los usuarios en lotes de 20 y, para cada usuario, se revisan las pendientes por ID de carrera y luego por palabras. Tras recorrer a todos los usuarios, las completadas pasan a `processed=1`. Al actualizar desde la versión anterior, los avisos procesados que siguen visibles se reencolan una vez; el historial por chat evita reenviar los que ya se enviaron. Al final se borran los procesados que ya no aparecen en SICOES. Los fallos permanecen en `0` para reintento; si dejan de estar visibles, se eliminan tras 7 intentos fallidos.
 
 Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `timeZone: "America/La_Paz"`, `concurrencyPolicy: Forbid` y ejecuta `/app/sicoes process`. Kubernetes se encarga de la hora; la app no necesita `TIMEZONE`. El bot y el CronJob deben montar la misma base SQLite persistente en `DATABASE_PATH`.
 
@@ -50,14 +50,18 @@ Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 0 * * *"`, `
 - `SICOES_SHARE_URL_BASE`: prefijo del enlace de compartir; por defecto `https://adcitos.com/api/ads`. El bot agrega `/{id}/share`.
 - `DATABASE_PATH`: por defecto `data/sicoes_bot.sqlite3`.
 - `HTTP_TIMEOUT_SECONDS`: opcional, por defecto `30`; controla el timeout de las llamadas HTTP a SICOES.
+- `TELEGRAM_GLOBAL_DELAY_MS`: por defecto `50` ms entre envíos globales (20 mensajes por segundo).
+- `TELEGRAM_CHAT_DELAY_MS`: por defecto `1100` ms entre mensajes al mismo chat.
 
 ## Contrato de la API
 
 Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`).
 
-El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni tildes dentro de `title`, `description` y el nombre de categoría. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
+El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni tildes en `title`, `description`, `object`/`objeto`, `entity`/`entidad` y categoría. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
 
-El mensaje incluye el título y la descripción. El enlace se construye como `SICOES_SHARE_URL_BASE/{id}/share`; por ejemplo, para el ID `41870`: `https://adcitos.com/api/ads/41870/share`.
+El mensaje muestra el título y los detalles con emojis; quita las líneas `Objeto:` y `CUCE:` de `description` para evitar duplicar el título y no exponer el CUCE. Los botones inline son `🌐 ADCitos.com` y `📣 Ver anuncio`; el segundo abre `SICOES_SHARE_URL_BASE/{id}/share` (por ejemplo, `https://adcitos.com/api/ads/41870/share`).
+
+Los envíos se espacian globalmente y por chat para reducir respuestas `429` de Telegram. Los valores predeterminados dejan margen bajo el límite global documentado de 30 mensajes por segundo; se pueden ajustar con las variables anteriores.
 
 SQLite guarda el ID de chat, filtros, caché de carreras, payloads de convocatorias, estado de procesamiento y notificaciones entregadas por chat. Las convocatorias que dejan de estar visibles se limpian junto con su historial de envío. Para recargar carreras o iniciar de cero elimina `data/sicoes_bot.sqlite3`; esto también borra usuarios y preferencias.
 

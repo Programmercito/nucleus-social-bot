@@ -55,7 +55,7 @@ func TestCareerCacheCanRepresentLoadedCache(t *testing.T) {
 	}
 }
 
-func TestOpportunityBaselineAndIncrementalDiscovery(t *testing.T) {
+func TestOpportunityStateTracksNewIDs(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -63,25 +63,28 @@ func TestOpportunityBaselineAndIncrementalDiscovery(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 
-	baselineCreated, err := db.ObserveOpportunities(ctx, []Opportunity{
+	if err := db.ObserveOpportunities(ctx, []Opportunity{
 		{ID: "old-1", Payload: `{"id":"old-1"}`},
 		{ID: "old-2", Payload: `{"id":"old-2"}`},
-	})
-	if err != nil || !baselineCreated {
-		t.Fatalf("initial observation = %v, %v; want baseline, nil", baselineCreated, err)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	pending, err := db.PendingOpportunities(ctx)
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("initial baseline left %d pending notices, err=%v; want 0", len(pending), err)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("initial unseen IDs pending = %d, err=%v; want 2", len(pending), err)
+	}
+	for _, id := range []string{"old-1", "old-2"} {
+		if err := db.CompleteOpportunity(ctx, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	baselineCreated, err = db.ObserveOpportunities(ctx, []Opportunity{
+	if err := db.ObserveOpportunities(ctx, []Opportunity{
 		{ID: "old-1", Payload: `{"id":"old-1"}`},
 		{ID: "new-1", Payload: `{"id":"new-1"}`},
 		{ID: "new-2", Payload: `{"id":"new-2"}`},
-	})
-	if err != nil || baselineCreated {
-		t.Fatalf("incremental observation = %v, %v; want regular scan, nil", baselineCreated, err)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	pending, err = db.PendingOpportunities(ctx)
 	if err != nil {
@@ -112,16 +115,22 @@ func TestCleanupRemovesInvisibleProcessedAndEventuallyFailedNotices(t *testing.T
 	if err := db.EnsureUser(ctx, 123); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ObserveOpportunities(ctx, []Opportunity{
+	if err := db.ObserveOpportunities(ctx, []Opportunity{
 		{ID: "visible", Payload: `{"id":"visible"}`},
 		{ID: "disappeared", Payload: `{"id":"disappeared"}`},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.CompleteOpportunity(ctx, "visible"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CompleteOpportunity(ctx, "disappeared"); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.MarkSent(ctx, 123, "disappeared"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ObserveOpportunities(ctx, []Opportunity{
+	if err := db.ObserveOpportunities(ctx, []Opportunity{
 		{ID: "visible", Payload: `{"id":"visible"}`},
 		{ID: "failed", Payload: `{"id":"failed"}`},
 	}); err != nil {
@@ -167,13 +176,57 @@ func TestOpenMigratesOlderOpportunityTable(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ObserveOpportunities(ctx, nil); err != nil {
+	if err := db.ObserveOpportunities(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ObserveOpportunities(ctx, []Opportunity{{ID: "new", Payload: `{"id":"new"}`}}); err != nil {
+	if err := db.ObserveOpportunities(ctx, []Opportunity{{ID: "new", Payload: `{"id":"new"}`}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.MarkOpportunityRetry(ctx, "new"); err != nil {
 		t.Fatalf("retry column was not migrated: %v", err)
+	}
+}
+
+func TestLegacyProcessedVisibleNoticesAreRequeuedOnce(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "legacy.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := db.EnsureUser(ctx, 123); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ObserveOpportunities(ctx, []Opportunity{
+		{ID: "visible", Payload: `{"id":"visible"}`},
+		{ID: "gone", Payload: `{"id":"gone"}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"visible", "gone"} {
+		if err := db.CompleteOpportunity(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MarkSent(ctx, 123, "visible"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO app_state(key, value) VALUES ('opportunities_initialized', CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+
+	requeued, err := db.RequeueLegacyVisible(ctx, []string{"visible"})
+	if err != nil || requeued != 1 {
+		t.Fatalf("legacy requeue count=%d, err=%v; want 1", requeued, err)
+	}
+	pending, err := db.PendingOpportunities(ctx)
+	if err != nil || len(pending) != 1 || pending[0].ID != "visible" {
+		t.Fatalf("requeued pending=%#v, err=%v; want visible notice", pending, err)
+	}
+	if sent, err := db.HasSent(ctx, 123, "visible"); err != nil || !sent {
+		t.Fatalf("legacy sent receipt lost: sent=%v, err=%v", sent, err)
+	}
+	if requeued, err := db.RequeueLegacyVisible(ctx, []string{"visible"}); err != nil || requeued != 0 {
+		t.Fatalf("second requeue count=%d, err=%v; want 0", requeued, err)
 	}
 }

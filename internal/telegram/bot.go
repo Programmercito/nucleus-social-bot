@@ -54,33 +54,45 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 		return nil
 	}
 	chatID, text := update.Message.Chat.ID, strings.TrimSpace(update.Message.Text)
-	if strings.HasPrefix(text, "/start") {
+	command := text
+	if fields := strings.Fields(text); len(fields) > 0 {
+		command = strings.SplitN(fields[0], "@", 2)[0]
+	}
+	if command == "/start" {
 		bot.awaitingWords[chatID] = false
 		if err := bot.db.EnsureUser(ctx, chatID); err != nil {
 			return err
 		}
 		return bot.client.SendMessage(ctx, chatID,
-			"Hola. Configura filtros por carreras, por palabras o ambos. Puedes guardar hasta 4 de cada tipo.", mainMenu())
+			"👋 ¡Bienvenido/a a tu asistente de convocatorias!\n\n"+
+				"Te ayudo a encontrar oportunidades publicadas en ADCitos.com y te aviso cuando haya convocatorias SICOES que coincidan con tus intereses. 🎯\n\n"+
+				"Para empezar, elige tus carreras, agrega palabras clave o combina ambos filtros. Puedes guardar hasta 4 carreras y 4 palabras o frases.\n\n"+
+				"¿Qué te gustaría configurar primero? 👇", mainMenu())
 	}
-	if text == "/cancel" {
+	if command == "/cancel" {
 		bot.awaitingWords[chatID] = false
-		return bot.client.SendMessage(ctx, chatID, "Configuración cancelada.", mainMenu())
+		return bot.client.SendMessage(ctx, chatID, "👌 Listo, cancelé la configuración. Puedes continuar desde el menú.", mainMenu())
+	}
+	if strings.HasPrefix(command, "/") {
+		return bot.client.SendMessage(ctx, chatID,
+			"🤔 No reconozco ese comando.\n\nPara configurar tus alertas, envía /start.", nil)
 	}
 	if !bot.awaitingWords[chatID] {
-		return nil
+		return bot.client.SendMessage(ctx, chatID,
+			"🤔 No entendí tu mensaje.\n\nPara configurar tus alertas de convocatorias, envía /start.", nil)
 	}
 	words := parseWords(text)
 	if len(words) == 0 {
-		return bot.client.SendMessage(ctx, chatID, "Escribe una o más palabras separadas por comas.", nil)
+		return bot.client.SendMessage(ctx, chatID, "✍️ Escribe una o más palabras o frases separadas por comas.\n\nPor ejemplo: obras, ingeniero civil", nil)
 	}
 	if len(words) > 4 {
-		return bot.client.SendMessage(ctx, chatID, "Puedes guardar como máximo 4 palabras o frases. Inténtalo otra vez.", nil)
+		return bot.client.SendMessage(ctx, chatID, "⚠️ Puedes guardar hasta 4 palabras o frases. Inténtalo de nuevo con menos términos.", nil)
 	}
 	if err := bot.db.SaveKeywords(ctx, chatID, words); err != nil {
 		return err
 	}
 	bot.awaitingWords[chatID] = false
-	return bot.client.SendMessage(ctx, chatID, "Palabras guardadas.", mainMenu())
+	return bot.client.SendMessage(ctx, chatID, "✅ ¡Palabras guardadas! Te avisaré cuando encuentre convocatorias relacionadas.", mainMenu())
 }
 
 func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) error {
@@ -116,18 +128,20 @@ func (bot *Bot) handleCallback(ctx context.Context, callback *CallbackQuery) err
 		}
 		if err := bot.db.ToggleCareer(ctx, chatID, careers[index]); err != nil {
 			answer, alert = err.Error(), true
+		} else {
+			answer = "✅ Selección actualizada"
 		}
 		renderErr = bot.showCareers(ctx, callback.Message, page)
 	case data == "menu:keywords":
 		bot.awaitingWords[chatID] = true
 		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID,
-			"Escribe hasta 4 palabras o frases separadas por comas. Esto reemplaza tus palabras anteriores. Usa /cancel para cancelar.", nil)
+			"🔎 Configura tus palabras clave\n\nEscribe hasta 4 palabras o frases separadas por comas. Esto reemplazará tu lista actual.\n\nEjemplo: obras, ingeniero civil\n\nEnvía /cancel si quieres volver al menú.", nil)
 	case data == "menu:show":
 		bot.awaitingWords[chatID] = false
 		renderErr = bot.showFilters(ctx, callback.Message)
 	case data == "menu:home":
 		bot.awaitingWords[chatID] = false
-		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID, "¿Qué filtros quieres configurar?", mainMenu())
+		renderErr = bot.client.EditMessage(ctx, chatID, callback.Message.MessageID, "🎯 ¿Qué filtros quieres configurar?", mainMenu())
 	case data == "career:noop":
 	default:
 		answer = "Opción desconocida"
@@ -185,8 +199,8 @@ func (bot *Bot) showCareers(ctx context.Context, message *Message, page int) err
 	if page+1 < pageCount {
 		navigation = append(navigation, Button{Text: "➡️", CallbackData: fmt.Sprintf("career:page:%d", page+1)})
 	}
-	rows = append(rows, navigation, []Button{{Text: "Listo", CallbackData: "menu:home"}})
-	text := fmt.Sprintf("Elige hasta 4 carreras (%d/4). Toca para agregar o quitar:", len(selected))
+	rows = append(rows, navigation, []Button{{Text: "✅ Listo", CallbackData: "menu:home"}})
+	text := fmt.Sprintf("🎓 Elige tus carreras\n\nToca una carrera para agregarla o quitarla. Puedes elegir hasta 4 (%d/4):", len(selected))
 	return bot.client.EditMessage(ctx, message.Chat.ID, message.MessageID, text, Keyboard{InlineKeyboard: rows})
 }
 
@@ -204,20 +218,20 @@ func (bot *Bot) showFilters(ctx context.Context, message *Message) error {
 		names = append(names, career.Name)
 	}
 	if len(names) == 0 {
-		names = []string{"ninguna"}
+		names = []string{"Aún no elegiste carreras"}
 	}
 	if len(keywords) == 0 {
-		keywords = []string{"ninguna"}
+		keywords = []string{"Aún no agregaste palabras clave"}
 	}
-	text := "Tus filtros actuales:\nCarreras: " + strings.Join(names, ", ") + "\nPalabras: " + strings.Join(keywords, ", ")
+	text := "🎯 Tus filtros actuales\n\n🎓 Carreras:\n• " + strings.Join(names, "\n• ") + "\n\n🔎 Palabras clave:\n• " + strings.Join(keywords, "\n• ") + "\n\nPuedes actualizarlos cuando quieras desde este menú."
 	return bot.client.EditMessage(ctx, message.Chat.ID, message.MessageID, text, mainMenu())
 }
 
 func mainMenu() Keyboard {
 	return Keyboard{InlineKeyboard: [][]Button{
-		{{Text: "Elegir carreras", CallbackData: "menu:careers"}},
-		{{Text: "Configurar palabras", CallbackData: "menu:keywords"}},
-		{{Text: "Ver mis filtros", CallbackData: "menu:show"}},
+		{{Text: "🎓 Elegir carreras", CallbackData: "menu:careers"}},
+		{{Text: "🔎 Configurar palabras", CallbackData: "menu:keywords"}},
+		{{Text: "📋 Ver mis filtros", CallbackData: "menu:show"}},
 	}}
 }
 

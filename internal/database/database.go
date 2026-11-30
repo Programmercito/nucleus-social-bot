@@ -54,8 +54,8 @@ func (db *Database) initialize(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, processed INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE INDEX IF NOT EXISTS idx_opportunities_pending ON opportunities(first_seen_at, notice_id) WHERE processed = 0`,
+		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS idx_opportunities_pending ON opportunities(notice_id) WHERE processed = 0`,
 		`CREATE TABLE IF NOT EXISTS selected_careers (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, career_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(chat_id, career_id))`,
 		`CREATE TABLE IF NOT EXISTS keywords (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, keyword TEXT NOT NULL, PRIMARY KEY(chat_id, keyword))`,
 		`CREATE TABLE IF NOT EXISTS sent_notifications (chat_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE, notice_id TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chat_id, notice_id))`,
@@ -105,53 +105,32 @@ func (db *Database) ensureOpportunityRetryColumn(ctx context.Context) error {
 	return nil
 }
 
-// ObserveOpportunities inserts unseen records as pending. The first snapshot
-// establishes a processed baseline so existing notices aren't sent in bulk.
-func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Opportunity) (baselineCreated bool, err error) {
+// ObserveOpportunities inserts unseen IDs as pending and refreshes pending payloads.
+func (db *Database) ObserveOpportunities(ctx context.Context, opportunities []Opportunity) error {
 	tx, err := db.conn.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer tx.Rollback()
 
-	var marker string
-	err = tx.QueryRowContext(ctx, `SELECT value FROM app_state WHERE key = 'opportunities_initialized'`).Scan(&marker)
-	baselineCreated = errors.Is(err, sql.ErrNoRows)
-	if err != nil && !baselineCreated {
-		return false, err
-	}
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO opportunities(notice_id, payload, processed, retry_count) VALUES (?, ?, ?, 0) ON CONFLICT(notice_id) DO UPDATE SET payload = excluded.payload WHERE opportunities.processed = 0`)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer insert.Close()
 	for _, opportunity := range opportunities {
 		if opportunity.ID == "" || opportunity.Payload == "" {
 			continue
 		}
-		processed := 0
-		if baselineCreated {
-			processed = 1
-		}
-		if _, err := insert.ExecContext(ctx, opportunity.ID, opportunity.Payload, processed); err != nil {
-			return false, err
+		if _, err := insert.ExecContext(ctx, opportunity.ID, opportunity.Payload, 0); err != nil {
+			return err
 		}
 	}
-	if baselineCreated {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO app_state(key, value) VALUES ('opportunities_initialized', CURRENT_TIMESTAMP)`,
-		); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return baselineCreated, nil
+	return tx.Commit()
 }
 
 func (db *Database) PendingOpportunities(ctx context.Context) ([]Opportunity, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT notice_id, payload FROM opportunities WHERE processed = 0 ORDER BY first_seen_at, notice_id`)
+	rows, err := db.conn.QueryContext(ctx, `SELECT notice_id, payload FROM opportunities WHERE processed = 0 ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +156,42 @@ func (db *Database) MarkOpportunityRetry(ctx context.Context, id string) error {
 	return err
 }
 
+// RequeueLegacyVisible resets old baseline rows once so current filters can be
+// evaluated after upgrading from the timestamp-based processing implementation.
+func (db *Database) RequeueLegacyVisible(ctx context.Context, visibleIDs []string) (int64, error) {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var marker string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM app_state WHERE key = 'opportunities_initialized'`).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := populateVisibleIDs(ctx, tx, visibleIDs); err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE opportunities SET processed = 0, retry_count = 0 WHERE processed = 1 AND notice_id IN (SELECT notice_id FROM visible_opportunity_ids)`)
+	if err != nil {
+		return 0, err
+	}
+	requeued, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_state WHERE key = 'opportunities_initialized'`); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return requeued, nil
+}
+
 // CleanupInvisible drops completed notices no longer returned by SICOES and
 // abandons invisible notices after repeated delivery failures.
 func (db *Database) CleanupInvisible(ctx context.Context, visibleIDs []string) (int64, error) {
@@ -185,23 +200,7 @@ func (db *Database) CleanupInvisible(ctx context.Context, visibleIDs []string) (
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS visible_opportunity_ids (notice_id TEXT PRIMARY KEY)`); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM visible_opportunity_ids`); err != nil {
-		return 0, err
-	}
-	insert, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO visible_opportunity_ids(notice_id) VALUES (?)`)
-	if err != nil {
-		return 0, err
-	}
-	for _, id := range visibleIDs {
-		if _, err := insert.ExecContext(ctx, id); err != nil {
-			insert.Close()
-			return 0, err
-		}
-	}
-	if err := insert.Close(); err != nil {
+	if err := populateVisibleIDs(ctx, tx, visibleIDs); err != nil {
 		return 0, err
 	}
 	const maxInvisibleRetries = 7
@@ -224,6 +223,26 @@ func (db *Database) CleanupInvisible(ctx context.Context, visibleIDs []string) (
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func populateVisibleIDs(ctx context.Context, tx *sql.Tx, visibleIDs []string) error {
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS visible_opportunity_ids (notice_id TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM visible_opportunity_ids`); err != nil {
+		return err
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO visible_opportunity_ids(notice_id) VALUES (?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, id := range visibleIDs {
+		if _, err := insert.ExecContext(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *Database) EnsureUser(ctx context.Context, chatID int64) error {
@@ -358,8 +377,14 @@ func (db *Database) Keywords(ctx context.Context, chatID int64) ([]string, error
 	return words, rows.Err()
 }
 
-func (db *Database) UserIDs(ctx context.Context) ([]int64, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT chat_id FROM users`)
+func (db *Database) UserIDsBatch(ctx context.Context, after *int64, limit int) ([]int64, error) {
+	query := `SELECT chat_id FROM users ORDER BY chat_id LIMIT ?`
+	args := []any{limit}
+	if after != nil {
+		query = `SELECT chat_id FROM users WHERE chat_id > ? ORDER BY chat_id LIMIT ?`
+		args = []any{*after, limit}
+	}
+	rows, err := db.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
