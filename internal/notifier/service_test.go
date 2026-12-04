@@ -25,7 +25,7 @@ type fakeSender struct {
 	err     error
 }
 
-func (sender *fakeSender) SendMessage(_ context.Context, chatID int64, text string, markup any) error {
+func (sender *fakeSender) SendSilentMessage(_ context.Context, chatID int64, text string, markup any) error {
 	if sender.err != nil {
 		return sender.err
 	}

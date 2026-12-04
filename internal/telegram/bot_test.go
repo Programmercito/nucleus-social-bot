@@ -5,16 +5,70 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"sicoes-telegram-bot/internal/database"
+	"sicoes-telegram-bot/internal/notifier"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (roundTrip roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return roundTrip(request)
+}
+
+type matchingNoticeSource struct{}
+
+func (matchingNoticeSource) Opportunities(context.Context) ([]map[string]any, error) {
+	return []map[string]any{{"id": "42", "title": "architect"}}, nil
+}
+
+func TestMatchingNoticeIsSentWithoutNotification(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.EnsureUser(ctx, 123); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveKeywords(ctx, 123, []string{"architect"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var payload struct {
+		ChatID              int64  `json:"chat_id"`
+		Text                string `json:"text"`
+		DisableNotification bool   `json:"disable_notification"`
+	}
+	client := NewClient("test-token")
+	client.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/bottest-token/sendMessage" {
+			t.Errorf("request path = %q; want sendMessage", request.URL.Path)
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+		}, nil
+	})}
+	service := notifier.New(db, matchingNoticeSource{}, client, "https://sicoes.example", 0, 0)
+	sent, err := service.SendMatches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != 1 || payload.ChatID != 123 || !strings.Contains(payload.Text, "architect") {
+		t.Fatalf("sent=%d, payload=%+v; want matching notice to chat 123", sent, payload)
+	}
+	if !payload.DisableNotification {
+		t.Error("matching notice should disable Telegram notifications")
+	}
 }
 
 func TestHandleUnknownInputPromptsForStartWithoutBreakingKeywordSetup(t *testing.T) {

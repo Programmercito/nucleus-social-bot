@@ -32,7 +32,7 @@ func Load() (Settings, error) {
 		OpportunitiesPath:     envOr("SICOES_OPPORTUNITIES_ENDPOINT", "/api/sicoes"),
 		DatabasePath:          envOr("DATABASE_PATH", "data/sicoes_bot.sqlite3"),
 		HTTPTimeoutSec:        30,
-		TelegramGlobalDelayMs: 50,
+		TelegramGlobalDelayMs: 100,
 		TelegramChatDelayMs:   1100,
 	}
 	settings.ShareURLBase = envOr("SICOES_SHARE_URL_BASE", "https://adcitos.com/api/ads")

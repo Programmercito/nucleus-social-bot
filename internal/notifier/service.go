@@ -22,7 +22,7 @@ type OpportunitiesSource interface {
 }
 
 type Sender interface {
-	SendMessage(context.Context, int64, string, any) error
+	SendSilentMessage(context.Context, int64, string, any) error
 }
 
 type Service struct {
@@ -193,7 +193,7 @@ func (service *Service) SendMatches(ctx context.Context) (int, error) {
 				if err := service.pacer.Wait(ctx, chatID); err != nil {
 					return sentCount, err
 				}
-				if err := service.sender.SendMessage(ctx, chatID, FormatNotice(item.notice), NoticeButtons(item.notice, service.shareURLBase)); err != nil {
+				if err := service.sender.SendSilentMessage(ctx, chatID, FormatNotice(item.notice), NoticeButtons(item.notice, service.shareURLBase)); err != nil {
 					log.Printf("send SICOES notice %s to chat %d: %v", item.id, chatID, err)
 					failedNotices[item.id] = true
 					if ctx.Err() != nil {

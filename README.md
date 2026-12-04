@@ -37,7 +37,7 @@ go build -o sicoes.exe ./cmd
 
 En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe palabras separadas por comas. Al guardar al menos una carrera o palabra clave, el bot confirma que quedó listo para enviar coincidencias cada día desde las 11:00 p. m. (hora de Bolivia). Usa `/cancel` para cancelar la escritura de palabras y `/about` para ver quién desarrolló el bot.
 
-Las respuestas de configuración y `/about` se envían sin notificación. Los mensajes de convocatorias coincidentes sí notifican para que no te pierdas una oportunidad.
+Las respuestas de configuración, `/about` y las convocatorias coincidentes se envían sin notificación.
 
 Se pueden guardar hasta 4 palabras o frases; cada entrada debe tener al menos 4 letras, sin contar espacios. Si una entrada es más corta, se rechaza la lista completa y se conservan los filtros anteriores.
 
@@ -56,7 +56,7 @@ Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 23 * * *"`, 
 - `SICOES_SHARE_URL_BASE`: prefijo del enlace de compartir; por defecto `https://adcitos.com/api/ads`. El bot agrega `/{id}/share`.
 - `DATABASE_PATH`: por defecto `data/sicoes_bot.sqlite3`.
 - `HTTP_TIMEOUT_SECONDS`: opcional, por defecto `30`; controla el timeout de las llamadas HTTP a SICOES.
-- `TELEGRAM_GLOBAL_DELAY_MS`: por defecto `50` ms entre envíos globales (20 mensajes por segundo).
+- `TELEGRAM_GLOBAL_DELAY_MS`: por defecto `100` ms entre envíos globales (10 mensajes por segundo).
 - `TELEGRAM_CHAT_DELAY_MS`: por defecto `1100` ms entre mensajes al mismo chat.
 
 ## Contrato de la API
