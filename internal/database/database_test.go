@@ -17,13 +17,13 @@ func TestCareerSelectionLimitAndToggle(t *testing.T) {
 	if err := db.EnsureUser(ctx, 123); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < MaxSelectedCareers; i++ {
 		if err := db.ToggleCareer(ctx, 123, Career{ID: string(rune('a' + i)), Name: "Career"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.ToggleCareer(ctx, 123, Career{ID: "fifth", Name: "Career"}); err == nil {
-		t.Fatal("expected fifth career selection to fail")
+	if err := db.ToggleCareer(ctx, 123, Career{ID: "third", Name: "Career"}); err == nil {
+		t.Fatal("expected third career selection to fail")
 	}
 	if err := db.ToggleCareer(ctx, 123, Career{ID: "a", Name: "Career"}); err != nil {
 		t.Fatal(err)
@@ -32,8 +32,31 @@ func TestCareerSelectionLimitAndToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(careers) != 3 {
-		t.Fatalf("selected careers = %d, want 3", len(careers))
+	if len(careers) != MaxSelectedCareers-1 {
+		t.Fatalf("selected careers = %d, want %d", len(careers), MaxSelectedCareers-1)
+	}
+}
+
+func TestCareerCachePreservesAPIReturnOrder(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	if err := db.SaveCareers(ctx, []Career{
+		{ID: "2", Name: "Zeta"},
+		{ID: "1", Name: "Alfa"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	careers, err := db.Careers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(careers) != 2 || careers[0].ID != "2" || careers[1].ID != "1" {
+		t.Fatalf("cached career order = %#v; want API order [2, 1]", careers)
 	}
 }
 

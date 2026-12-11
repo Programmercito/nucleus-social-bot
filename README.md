@@ -39,7 +39,7 @@ En Telegram envía `/start`, elige carreras en la lista paginada y/o escribe pal
 
 Las respuestas de configuración, `/about` y las convocatorias coincidentes se envían sin notificación.
 
-Se pueden guardar hasta 4 palabras o frases; cada entrada debe tener al menos 4 letras, sin contar espacios. Si una entrada es más corta, se rechaza la lista completa y se conservan los filtros anteriores.
+Se pueden guardar hasta 2 carreras y hasta 4 palabras o frases; cada entrada debe tener al menos 4 letras, sin contar espacios. Si una entrada es más corta, se rechaza la lista completa y se conservan los filtros anteriores.
 
 Puedes pausar tus avisos con `🔕 Desactivar mis avisos`; tus filtros quedan guardados. Para reactivarlos y volver a configurar tus alertas, envía `/start` o `/config`. Si quieres borrar todos tus filtros y detener los avisos, envía `/stop`.
 
@@ -61,7 +61,7 @@ Mantén el modo `bot` activo. En el CronJob configura `schedule: "0 23 * * *"`, 
 
 ## Contrato de la API
 
-Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`).
+Carreras acepta una lista directa o una lista bajo `data`, `items`, `careers` o `results`. Cada carrera puede ser un string o un objeto con campos como `id` y `name` (se reconocen también `nombre`, `carrera`, `codigo` y `code`). El bot conserva el orden recibido por la API en Telegram y cada usuario puede seleccionar como máximo las dos primeras carreras elegidas.
 
 El formato observado en `/api/sicoes` incluye `id`, `title`, `description`, `career_id` y `career_ids`. Las carreras se comparan por ID exacto (`career_ids`, con `career_id` como respaldo), no buscando nombres de carrera dentro del texto. Las palabras/frases se comparan sin distinguir mayúsculas ni acentos en `title`, `description`, `object`/`objeto`, `entity`/`entidad` y categoría; la `ñ` se mantiene distinta de la `n`. Si una convocatoria coincide por carrera o por palabra, se envía una sola vez.
 

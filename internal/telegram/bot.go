@@ -99,7 +99,7 @@ func (bot *Bot) handle(ctx context.Context, update Update) error {
 		return bot.client.SendSilentMessage(ctx, chatID,
 			"👋✨ ¡Hola! Soy tu bot de convocatorias del SICOES.\n\n"+
 				"🔎 Te ayudaré a encontrar oportunidades publicadas en ADCitos.com y te avisaré cuando haya convocatorias que coincidan con tus intereses.\n\n"+
-				"🎓 Elige hasta 4 carreras, agrega hasta 4 palabras o frases, o combina ambos filtros.\n\n"+
+				"🎓 Elige hasta 2 carreras, agrega hasta 4 palabras o frases, o combina ambos filtros.\n\n"+
 				"🌙 Cuando termines de configurarlos, te contaré cómo recibirás tus avisos.\n\n"+
 				"👇 ¡Empecemos!", mainMenu())
 	}
@@ -276,7 +276,7 @@ func (bot *Bot) showCareers(ctx context.Context, message *Message, page int) err
 		navigation = append(navigation, Button{Text: "➡️", CallbackData: fmt.Sprintf("career:page:%d", page+1)})
 	}
 	rows = append(rows, navigation, []Button{{Text: "✅ Listo", CallbackData: "menu:home"}})
-	text := fmt.Sprintf("🎓 Elige tus carreras\n\nToca una carrera para agregarla o quitarla. Puedes elegir hasta 4 (%d/4):", len(selected))
+	text := fmt.Sprintf("🎓 Elige tus carreras\n\nToca una carrera para agregarla o quitarla. Puedes elegir hasta %d (%d/%d):", database.MaxSelectedCareers, len(selected), database.MaxSelectedCareers)
 	return bot.client.EditMessage(ctx, message.Chat.ID, message.MessageID, text, Keyboard{InlineKeyboard: rows})
 }
 

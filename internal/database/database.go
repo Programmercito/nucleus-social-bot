@@ -17,6 +17,8 @@ type Career struct {
 	Name string
 }
 
+const MaxSelectedCareers = 2
+
 type Opportunity struct {
 	ID      string
 	Payload string
@@ -68,7 +70,7 @@ func (db *Database) Close() error { return db.conn.Close() }
 func (db *Database) initialize(ctx context.Context) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, notifications_enabled INTEGER NOT NULL DEFAULT 1)`,
-		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS careers (career_id TEXT PRIMARY KEY, name TEXT NOT NULL, career_order INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS opportunities (notice_id TEXT PRIMARY KEY, payload TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE INDEX IF NOT EXISTS idx_opportunities_pending ON opportunities(notice_id) WHERE processed = 0`,
@@ -87,7 +89,42 @@ func (db *Database) initialize(ctx context.Context) error {
 	if err := db.ensureUserNotificationsColumn(ctx); err != nil {
 		return err
 	}
+	if err := db.ensureCareerOrderColumn(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (db *Database) ensureCareerOrderColumn(ctx context.Context) error {
+	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(careers)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "career_order" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = db.conn.ExecContext(ctx, `ALTER TABLE careers ADD COLUMN career_order INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 func (db *Database) ensureUserNotificationsColumn(ctx context.Context) error {
@@ -342,7 +379,7 @@ func (db *Database) CareersCached(ctx context.Context) (bool, error) {
 }
 
 func (db *Database) Careers(ctx context.Context) ([]Career, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT career_id, name FROM careers ORDER BY name COLLATE NOCASE`)
+	rows, err := db.conn.QueryContext(ctx, `SELECT career_id, name FROM careers ORDER BY career_order, rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -367,8 +404,8 @@ func (db *Database) SaveCareers(ctx context.Context, careers []Career) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM careers`); err != nil {
 		return err
 	}
-	for _, career := range careers {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO careers(career_id, name) VALUES (?, ?)`, career.ID, career.Name); err != nil {
+	for order, career := range careers {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO careers(career_id, name, career_order) VALUES (?, ?, ?)`, career.ID, career.Name, order); err != nil {
 			return err
 		}
 	}
@@ -379,7 +416,13 @@ func (db *Database) SaveCareers(ctx context.Context, careers []Career) error {
 }
 
 func (db *Database) SelectedCareers(ctx context.Context, chatID int64) ([]Career, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT career_id, name FROM selected_careers WHERE chat_id = ? ORDER BY name COLLATE NOCASE`, chatID)
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT selected.career_id, selected.name
+		FROM selected_careers AS selected
+		LEFT JOIN careers AS available ON available.career_id = selected.career_id
+		WHERE selected.chat_id = ?
+		ORDER BY COALESCE(available.career_order, 2147483647), selected.rowid
+	`, chatID)
 	if err != nil {
 		return nil, err
 	}
@@ -416,8 +459,8 @@ func (db *Database) ToggleCareer(ctx context.Context, chatID int64, career Caree
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM selected_careers WHERE chat_id = ?`, chatID).Scan(&count); err != nil {
 		return err
 	}
-	if count >= 4 {
-		return fmt.Errorf("puedes seleccionar como máximo 4 carreras")
+	if count >= MaxSelectedCareers {
+		return fmt.Errorf("puedes seleccionar como máximo %d carreras", MaxSelectedCareers)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO selected_careers(chat_id, career_id, name) VALUES (?, ?, ?)`, chatID, career.ID, career.Name); err != nil {
 		return err
